@@ -29,7 +29,7 @@ from jentic_one.broker.repos.open_connect_session import (
     OpenConnectSessionReader,
 )
 from jentic_one.broker.services.credentials.orchestrator import CredentialService
-from jentic_one.broker.services.execution.authorization import derive_credential_bindings
+from jentic_one.broker.services.policy.authorization import derive_credential_bindings
 from jentic_one.control.core.schema.connect_sessions import ConnectSession
 from jentic_one.control.core.schema.credentials import Credential
 from jentic_one.control.repos.connect_session_repo import LIVE_STATES

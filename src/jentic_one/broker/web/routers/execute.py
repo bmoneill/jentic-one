@@ -95,10 +95,6 @@ from jentic_one.broker.services.discovery import (
     discover_via_pins,
     resolve_pin_for_api,
 )
-from jentic_one.broker.services.execution.authorization import (
-    ExecutionAuthorization,
-    authorize_execution,
-)
 from jentic_one.broker.services.execution.pipeline import ExecutionOutcome
 from jentic_one.broker.services.execution.service import (
     ServerErrorClassifier,
@@ -130,6 +126,10 @@ from jentic_one.broker.services.idempotency import (
     IdempotencyState,
     SharedStateIdempotencyStore,
     StoredResponse,
+)
+from jentic_one.broker.services.policy.authorization import (
+    ExecutionAuthorization,
+    authorize_execution,
 )
 from jentic_one.broker.services.policy.handle import CredentialHandle
 from jentic_one.broker.web.deps import (

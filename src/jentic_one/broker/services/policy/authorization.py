@@ -42,14 +42,14 @@ from jentic_one.broker.core.errors import (
     CredentialPendingError,
 )
 from jentic_one.broker.repos.operation_scope_repo import OperationScopeRepository
-from jentic_one.broker.services.credentials.connect_target import resolve_connect_target
-from jentic_one.broker.services.credentials.orchestrator import CredentialService
-from jentic_one.broker.services.credentials.provisioning import (
+from jentic_one.broker.services.policy.binding_use import BindingUseSpender
+from jentic_one.broker.services.policy.connect_target import resolve_connect_target
+from jentic_one.broker.services.policy.credential_selection import select_credential
+from jentic_one.broker.services.policy.handle import CredentialHandle
+from jentic_one.broker.services.policy.provisioning import (
     open_edit_provisioning_url,
     open_session_provisioning_url,
 )
-from jentic_one.broker.services.policy.binding_use import BindingUseSpender
-from jentic_one.broker.services.policy.handle import CredentialHandle
 from jentic_one.shared.access_guidance import ConnectTarget
 from jentic_one.shared.auth.identity import Identity
 from jentic_one.shared.broker.protocols import (
@@ -355,7 +355,7 @@ async def derive_credential_bindings(
     API with no binding emits ``PBAC_DENIED`` with the actor, API and operation
     template. Candidate *selection* among
     ``N ≥ 1`` (name header → most-specific-wins → ``Jentic-Credential-Id``
-    tie-breaker → 409) is owned by ``CredentialService.select``, which shares
+    tie-breaker → 409) is owned by ``select_credential``, which shares
     the resolver with injection so selection and injection can never disagree.
 
     Non-agent actors (users) follow the **same** derivation rule — no
@@ -667,7 +667,7 @@ async def authorize_execution(
 
     Raises a :class:`BrokerError` (``ActionDeniedError`` /
     ``CredentialIdentityMismatchError`` → 403, ``AmbiguousCredentialMatchError``
-    → 409, and the credential-resolution taxonomy from ``CredentialService.select``)
+    → 409, and the credential-resolution taxonomy from ``select_credential``)
     when the execution is not allowed.
     """
     # Derive candidates (0 → 403 with the right directive), then select the
@@ -775,9 +775,9 @@ async def authorize_execution(
         # returned as a successful ExecutionAuthorization.
         return viable
 
-    selected_credential = await CredentialService(
-        ctx, candidate_scopes_out=candidate_scopes
-    ).select(
+    selected_credential = await select_credential(
+        ctx,
+        candidate_scopes_out=candidate_scopes,
         api_vendor=api.vendor,
         api_name=api.name,
         api_version=api.version,

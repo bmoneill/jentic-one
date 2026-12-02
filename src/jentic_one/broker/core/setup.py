@@ -21,7 +21,7 @@ from jentic_one.broker.services.auth import (
     JwtVerifier,
     TokenVerifier,
 )
-from jentic_one.broker.services.execution.queued_authorization import (
+from jentic_one.broker.services.policy.queued_authorization import (
     QueuedExecutionAuthorizer,
 )
 from jentic_one.shared.auth.identity import Identity

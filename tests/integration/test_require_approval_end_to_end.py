@@ -38,7 +38,7 @@ from jentic_one.admin.repos import AgentRepository, UserRepository
 from jentic_one.admin.web.app import create_app
 from jentic_one.broker.core.schemas import ExecuteRequestContext
 from jentic_one.broker.services.credentials.resolver import ResolvedCredential
-from jentic_one.broker.services.execution.authorization import ExecutionAuthorization
+from jentic_one.broker.services.policy.authorization import ExecutionAuthorization
 from jentic_one.broker.web.routers.execute import _handle_hold
 from jentic_one.mcp.tools import CallEnv, dispatch_mcp_tool_call
 from jentic_one.shared.auth.identity import Identity

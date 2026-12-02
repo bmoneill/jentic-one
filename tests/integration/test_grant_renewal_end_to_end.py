@@ -46,7 +46,7 @@ from jentic_one.auth.services.grant_renewer import AgentGrantRenewer
 from jentic_one.broker.core.errors import CredentialBindingExpiredError
 from jentic_one.broker.core.schemas import ExecuteRequestContext
 from jentic_one.broker.repos import CredentialBindingResolver
-from jentic_one.broker.services.execution.authorization import derive_credential_bindings
+from jentic_one.broker.services.policy.authorization import derive_credential_bindings
 from jentic_one.broker.services.policy.binding_use import BindingUseSpender
 from jentic_one.broker.web.routers.execute import _hold_call, _renewable
 from jentic_one.control.core.schema.credentials import Credential

@@ -19,8 +19,8 @@ from jentic_one.broker.core.idempotency import fingerprint
 from jentic_one.broker.core.proxy_headers import passthrough_response_header_items
 from jentic_one.broker.core.schemas import ExecuteRequestContext
 from jentic_one.broker.services.credentials.resolver import ResolvedCredential
-from jentic_one.broker.services.execution.authorization import ExecutionAuthorization
 from jentic_one.broker.services.idempotency import IdempotencyState, SharedStateIdempotencyStore
+from jentic_one.broker.services.policy.authorization import ExecutionAuthorization
 from jentic_one.broker.web.routers import execute as execute_mod
 from jentic_one.broker.web.routers.execute import _assemble_response, _handle_hold
 from jentic_one.shared.auth.identity import Identity

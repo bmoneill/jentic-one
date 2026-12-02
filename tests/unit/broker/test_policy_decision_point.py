@@ -347,7 +347,7 @@ async def test_an_out_of_boundary_handle_is_a_424(monkeypatch: pytest.MonkeyPatc
     spend = _spend(monkeypatch)
     # The 424 arm looks for an open connect session; there is none.
     monkeypatch.setattr(
-        "jentic_one.broker.services.credentials.orchestrator.open_session_provisioning_url",
+        "jentic_one.broker.services.policy.failures.open_session_provisioning_url",
         AsyncMock(return_value=None),
     )
 

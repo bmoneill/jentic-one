@@ -7,7 +7,7 @@ from unittest.mock import MagicMock
 import pytest
 
 from jentic_one.broker.core.errors import CredentialBindingExpiredError
-from jentic_one.broker.services.execution.authorization import derive_credential_bindings
+from jentic_one.broker.services.policy.authorization import derive_credential_bindings
 from jentic_one.broker.web.routers.execute import _renewable
 from jentic_one.shared.auth.identity import Identity
 from jentic_one.shared.broker.protocols import CredentialDerivation, EndedBinding

@@ -28,7 +28,7 @@ from jentic_one.broker.core.errors import BrokerError
 from jentic_one.broker.core.problem import broker_error_problem, discovery_error_problem
 from jentic_one.broker.repos.actor_status import ActorStatusResolver
 from jentic_one.broker.repos.operation_scope_repo import OperationScopeRepository
-from jentic_one.broker.services.execution.authorization import authorize_execution
+from jentic_one.broker.services.policy.authorization import authorize_execution
 from jentic_one.shared.auth.identity import Identity
 from jentic_one.shared.auth.permission_catalog import BROKER_EXECUTE_PERMISSION
 from jentic_one.shared.broker.protocols import (

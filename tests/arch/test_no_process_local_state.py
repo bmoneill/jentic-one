@@ -77,7 +77,7 @@ ALLOWED: frozenset[tuple[str, str]] = frozenset(
         # serialisation uses the database grant lock.
         ("broker/services/credentials/refresh.py", "_REFRESH_FLIGHTS"),
         # Throttles a log line; log output is per process.
-        ("broker/services/execution/authorization.py", "_divergence_last_logged"),
+        ("broker/services/policy/authorization.py", "_divergence_last_logged"),
         # asyncio semaphores bounding each Context's concurrent streaming
         # persists against its own admin pool. A Semaphore belongs to the loop
         # that created it and guards a per-process pool, so the bound is

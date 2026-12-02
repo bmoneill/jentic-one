@@ -17,8 +17,8 @@ from sqlalchemy import delete
 from jentic_one.broker.core.errors import ActionDeniedError
 from jentic_one.broker.repos.connectable_registrations import ConnectableRegistrationReader
 from jentic_one.broker.repos.credential_binding_resolver import CredentialBindingResolver
-from jentic_one.broker.services.credentials.connect_target import resolve_connect_target
-from jentic_one.broker.services.execution.authorization import derive_credential_bindings
+from jentic_one.broker.services.policy.authorization import derive_credential_bindings
+from jentic_one.broker.services.policy.connect_target import resolve_connect_target
 from jentic_one.control.core.schema.oauth_app_registrations import OAuthAppRegistration
 from jentic_one.shared.access_guidance import ConnectTarget
 from jentic_one.shared.auth.identity import Identity

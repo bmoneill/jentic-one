@@ -40,7 +40,7 @@ from jentic_one.broker.core.errors import ActionDeniedError
 from jentic_one.broker.core.setup import build_queued_execution_authorizer
 from jentic_one.broker.repos import AgentRuleEvaluator, CredentialBindingResolver
 from jentic_one.broker.repos.actor_status import ActorStatusResolver
-from jentic_one.broker.services.execution import authorization
+from jentic_one.broker.services.policy import authorization
 from jentic_one.control.core.schema.agent_permission_rules import AgentPermissionRule
 from jentic_one.control.core.schema.credentials import Credential
 from jentic_one.control.core.schema.customer_api_keys import CustomerAPIKey

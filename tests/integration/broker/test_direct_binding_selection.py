@@ -33,7 +33,7 @@ from jentic_one.broker.services.credentials.resolver import (
     CredentialResolver,
     ResolvedCredential,
 )
-from jentic_one.broker.services.execution.authorization import (
+from jentic_one.broker.services.policy.authorization import (
     ExecutionAuthorization,
     authorize_execution,
 )

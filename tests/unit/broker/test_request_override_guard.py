@@ -20,7 +20,7 @@ from jentic_one.broker.adapters.runners.http import HttpRunner
 from jentic_one.broker.core.headers import JenticHeader
 from jentic_one.broker.core.request_overrides import find_request_override
 from jentic_one.broker.services.credentials.resolver import ResolvedCredential
-from jentic_one.broker.services.execution.authorization import ExecutionAuthorization
+from jentic_one.broker.services.policy.authorization import ExecutionAuthorization
 from jentic_one.broker.web.errors import install_broker_error_handlers
 from jentic_one.broker.web.routers.execute import _handle
 from jentic_one.shared.auth.identity import Identity

@@ -79,7 +79,7 @@ DEFAULT_STAGES: dict[str, tuple[str, ...]] = {
     "jentic_one.broker.web.routers.execute": ("_handle",),
     "jentic_one.broker.services.execution.streaming_persistence": ("_persist_streaming_outcome",),
     "jentic_one.broker.services.discovery": ("discover",),
-    "jentic_one.broker.services.execution.authorization": ("authorize_execution",),
+    "jentic_one.broker.services.policy.authorization": ("authorize_execution",),
     "jentic_one.broker.services.credentials.resolver": ("CredentialResolver.resolve",),
     "jentic_one.shared.url_validation": (
         "validate_upstream_url",

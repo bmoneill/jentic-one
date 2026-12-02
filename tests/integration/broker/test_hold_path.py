@@ -29,7 +29,7 @@ from jentic_one.broker.core.errors import ApprovalPendingLimitError, BrokerError
 from jentic_one.broker.core.problem import broker_error_problem, status_for_broker_error
 from jentic_one.broker.core.schemas import ExecuteRequestContext
 from jentic_one.broker.services.credentials.resolver import ResolvedCredential
-from jentic_one.broker.services.execution.authorization import ExecutionAuthorization
+from jentic_one.broker.services.policy.authorization import ExecutionAuthorization
 from jentic_one.broker.web.routers import execute as execute_router
 from jentic_one.broker.web.routers.execute import _handle_hold
 from jentic_one.shared.auth.identity import Identity

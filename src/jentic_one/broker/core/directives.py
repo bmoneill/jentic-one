@@ -239,7 +239,7 @@ def no_credential_binding_directive(
       operator.
 
     ``connect`` is the target resolved for this API
-    (``broker.services.credentials.connect_target``), or ``None`` when nothing
+    (``broker.services.policy.connect_target``), or ``None`` when nothing
     connectable covers it; when set, the directive carries
     ``parameters.suggested_command`` (``jentic connect <vendor>``),
     and ``parameters.connect`` (``{vendor_key, registration_id?}``).

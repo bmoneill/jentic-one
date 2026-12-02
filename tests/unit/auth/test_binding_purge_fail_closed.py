@@ -38,7 +38,7 @@ from jentic_one.broker.repos import (
     InProcessTokenResolver,
 )
 from jentic_one.broker.repos.caching_credential_deriver import CachingCredentialDeriver
-from jentic_one.broker.services.execution.authorization import derive_credential_bindings
+from jentic_one.broker.services.policy.authorization import derive_credential_bindings
 from jentic_one.control.core.schema.agent_permission_rules import AgentPermissionRule
 from jentic_one.control.core.schema.credentials import Credential
 from jentic_one.control.core.schema.oauth_app_registrations import OAuthAppRegistration

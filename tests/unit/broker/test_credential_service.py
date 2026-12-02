@@ -138,7 +138,7 @@ def open_session(monkeypatch: pytest.MonkeyPatch) -> _OpenSessionStub:
             return stub.session_id
 
     monkeypatch.setattr(
-        "jentic_one.broker.services.credentials.provisioning.OpenConnectSessionReader", _Reader
+        "jentic_one.broker.services.policy.provisioning.OpenConnectSessionReader", _Reader
     )
     return stub
 
@@ -305,7 +305,7 @@ async def test_not_provisioned_survives_a_failed_session_read(
             raise RuntimeError("control db down")
 
     monkeypatch.setattr(
-        "jentic_one.broker.services.credentials.provisioning.OpenConnectSessionReader", _Broken
+        "jentic_one.broker.services.policy.provisioning.OpenConnectSessionReader", _Broken
     )
     _patch_resolver(monkeypatch, ResolveNotProvisioned("stripe", "", ""))
 
@@ -774,7 +774,7 @@ async def test_refresh_undecryptable_error_maps_to_424_undecryptable_with_direct
     _patch_refresher(monkeypatch, RefreshUndecryptableError("cred_oauth"))
     emit_evt = AsyncMock(return_value="evt_1")
     monkeypatch.setattr(
-        "jentic_one.broker.services.credentials.orchestrator.emit_event_best_effort", emit_evt
+        "jentic_one.broker.services.policy.failures.emit_event_best_effort", emit_evt
     )
 
     with pytest.raises(CredentialUndecryptableError) as exc:
@@ -812,7 +812,7 @@ async def test_decryption_error_emits_undecryptable_event_not_access(
     )
     emit_evt = AsyncMock(return_value="evt_1")
     monkeypatch.setattr(
-        "jentic_one.broker.services.credentials.orchestrator.emit_event_best_effort", emit_evt
+        "jentic_one.broker.services.policy.failures.emit_event_best_effort", emit_evt
     )
 
     with pytest.raises(CredentialUndecryptableError):
@@ -907,7 +907,7 @@ async def test_health_events_name_the_credential_owner(
         )
     emit_evt = AsyncMock(return_value="evt_1")
     monkeypatch.setattr(
-        "jentic_one.broker.services.credentials.orchestrator.emit_event_best_effort", emit_evt
+        "jentic_one.broker.services.policy.failures.emit_event_best_effort", emit_evt
     )
 
     with pytest.raises((CredentialUndecryptableError, CredentialNeedsReconnectError)):
@@ -930,7 +930,7 @@ async def test_not_provisioned_event_names_the_caller(monkeypatch: pytest.Monkey
     _patch_resolver(monkeypatch, ResolveNotProvisioned("stripe", "", ""))
     emit_evt = AsyncMock(return_value="evt_1")
     monkeypatch.setattr(
-        "jentic_one.broker.services.credentials.orchestrator.emit_event_best_effort", emit_evt
+        "jentic_one.broker.services.policy.failures.emit_event_best_effort", emit_evt
     )
 
     with pytest.raises(CredentialNotProvisionedError):
