@@ -30,7 +30,6 @@ from jentic_one.broker.services.credentials.errors import (
 )
 from jentic_one.broker.services.credentials.orchestrator import CredentialService
 from jentic_one.broker.services.credentials.resolver import (
-    CredentialHandle,
     CredentialResolver,
     ResolvedCredential,
 )
@@ -38,6 +37,7 @@ from jentic_one.broker.services.execution.authorization import (
     ExecutionAuthorization,
     authorize_execution,
 )
+from jentic_one.broker.services.policy.handle import CredentialHandle
 from jentic_one.control.core.schema.agent_permission_rules import AgentPermissionRule
 from jentic_one.control.core.schema.credentials import Credential
 from jentic_one.control.core.schema.customer_api_keys import CustomerAPIKey

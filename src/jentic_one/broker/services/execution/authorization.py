@@ -48,8 +48,8 @@ from jentic_one.broker.services.credentials.provisioning import (
     open_edit_provisioning_url,
     open_session_provisioning_url,
 )
-from jentic_one.broker.services.credentials.resolver import CredentialHandle
 from jentic_one.broker.services.policy.binding_use import BindingUseSpender
+from jentic_one.broker.services.policy.handle import CredentialHandle
 from jentic_one.shared.access_guidance import ConnectTarget
 from jentic_one.shared.auth.identity import Identity
 from jentic_one.shared.broker.protocols import (

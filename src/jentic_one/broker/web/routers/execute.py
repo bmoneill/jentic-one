@@ -90,7 +90,6 @@ from jentic_one.broker.core.schemas import (
 )
 from jentic_one.broker.core.server_timing import ServerTimingStage, stage
 from jentic_one.broker.services.credentials.orchestrator import CredentialService
-from jentic_one.broker.services.credentials.resolver import CredentialHandle
 from jentic_one.broker.services.discovery import (
     discover,
     discover_via_pins,
@@ -132,6 +131,7 @@ from jentic_one.broker.services.idempotency import (
     SharedStateIdempotencyStore,
     StoredResponse,
 )
+from jentic_one.broker.services.policy.handle import CredentialHandle
 from jentic_one.broker.web.deps import (
     AgentRuleEvaluatorDep,
     CredentialDeriver,

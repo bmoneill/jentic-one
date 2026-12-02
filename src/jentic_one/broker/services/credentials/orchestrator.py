@@ -69,11 +69,10 @@ from jentic_one.broker.services.credentials.errors import (
 from jentic_one.broker.services.credentials.provisioning import open_session_provisioning_url
 from jentic_one.broker.services.credentials.refresh import TokenRefresher
 from jentic_one.broker.services.credentials.resolver import (
-    CredentialCandidateFilter,
-    CredentialHandle,
     CredentialResolver,
     ResolvedCredential,
 )
+from jentic_one.broker.services.policy.handle import CredentialCandidateFilter, CredentialHandle
 from jentic_one.broker.services.policy.pdp import (
     DeliveryDecision,
     DeliveryRequest,

@@ -31,13 +31,13 @@ from jentic_one.broker.services.credentials.errors import (
     CredentialNotProvisionedError as NotProvisioned,
 )
 from jentic_one.broker.services.credentials.orchestrator import CredentialService
-from jentic_one.broker.services.credentials.resolver import CredentialHandle
 from jentic_one.broker.services.policy import (
     DeliveryDecision,
     DeliveryRequest,
     InProcessPdp,
     PolicyDecisionPoint,
 )
+from jentic_one.broker.services.policy.handle import CredentialHandle
 from jentic_one.shared.auth.identity import Identity
 from jentic_one.shared.broker.protocols import ConnectableRegistration
 from jentic_one.shared.config import VendorRegistryConfig

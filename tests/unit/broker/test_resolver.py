@@ -604,7 +604,7 @@ async def test_resolve_refuses_credential_created_by_inactive_user_when_admin_db
             return_value=[stale_cred],
         ),
         patch(
-            "jentic_one.broker.services.credentials.resolver.read_user_status",
+            "jentic_one.broker.services.policy.selection.read_user_status",
             side_effect=fake_read_user_status,
         ),
         pytest.raises(CredentialNotProvisionedError),
@@ -620,7 +620,7 @@ async def test_resolve_refuses_credential_created_by_inactive_user_when_admin_db
             return_value=[stale_cred, live_cred],
         ),
         patch(
-            "jentic_one.broker.services.credentials.resolver.read_user_status",
+            "jentic_one.broker.services.policy.selection.read_user_status",
             side_effect=fake_read_user_status,
         ),
     ):

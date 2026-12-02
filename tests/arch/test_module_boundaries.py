@@ -48,7 +48,9 @@ def test_broker_does_not_import_control(broker_source_dir: Path) -> None:
     violations = _check_boundary(
         broker_source_dir,
         "jentic_one.control",
-        exclude_paths=("broker/services/credentials/",),
+        # Credential selection (metadata only) and loading read the control DB;
+        # nothing else in the policy package may.
+        exclude_paths=("broker/services/credentials/", "broker/services/policy/selection.py"),
     )
     assert not violations, "Broker imports from control:\n" + "\n".join(violations)
 
