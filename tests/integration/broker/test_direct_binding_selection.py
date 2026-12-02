@@ -13,7 +13,7 @@ import asyncio
 from collections.abc import AsyncGenerator
 
 import pytest
-from sqlalchemy import delete
+from sqlalchemy import delete, event, update
 
 from jentic_one.admin.core.schema.agent_credential_bindings import AgentCredentialBinding
 from jentic_one.admin.core.schema.agents import Agent
@@ -29,7 +29,11 @@ from jentic_one.broker.services.credentials.errors import (
     CredentialIdNotFoundError,
 )
 from jentic_one.broker.services.credentials.orchestrator import CredentialService
-from jentic_one.broker.services.credentials.resolver import CredentialResolver, ResolvedCredential
+from jentic_one.broker.services.credentials.resolver import (
+    CredentialHandle,
+    CredentialResolver,
+    ResolvedCredential,
+)
 from jentic_one.broker.services.execution.authorization import (
     ExecutionAuthorization,
     authorize_execution,
@@ -357,10 +361,10 @@ async def test_resolver_raw_id_filter(
         await resolver.resolve(api=_API, caller="agent_42", credential_id="cred_nope")
 
 
-async def test_inject_with_preresolved_skips_reresolution(
+async def test_inject_with_a_selected_handle_skips_reselection(
     integration_context: Context, clean_credentials: None
 ) -> None:
-    """``preresolved`` injects the selected credential without a second resolve."""
+    """``selected`` injects the selected credential without selecting again."""
     await _seed_api_key(
         integration_context,
         cred_id="cred_a",
@@ -382,7 +386,7 @@ async def test_inject_with_preresolved_skips_reresolution(
         api_name=_API_NAME,
         api_version=_API_VERSION,
         identity=_IDENTITY,
-        preresolved=selected,
+        selected=selected,
     )
     assert injected.credential_id == "cred_a"
     assert injected.headers == {"X-Api-Key": "sk-a"}
@@ -685,3 +689,129 @@ async def test_cold_tied_selection_does_not_deadlock_a_constrained_pool(
                 )
 
     assert all(task.result().credential_id == "cred_b" for task in tasks)
+
+
+_SECRET_TABLES = (
+    "customer_api_keys",
+    "token_value_credentials",
+    "basic_credentials",
+    "sigv4_credentials",
+    "oauth_tokens",
+    "oauth_client_credentials",
+    "device_authorization_credentials",
+)
+
+
+async def test_selection_reads_no_secret_material(
+    integration_context: Context, clean_credentials: None
+) -> None:
+    """Selecting a credential queries no secret table and returns no ciphertext.
+
+    Selection is the policy side of the PDP/CDP split: it must be able to run
+    without access to credential material.
+    """
+    await _seed_api_key(
+        integration_context,
+        cred_id="cred_a",
+        name="account-a",
+        secret="sk-a",  # pragma: allowlist secret
+    )
+    statements: list[str] = []
+
+    def _capture(_conn: object, _cur: object, stmt: str, *_rest: object) -> None:
+        statements.append(stmt.lower())
+
+    sync_engine = integration_context.control_db.engine.sync_engine
+    event.listen(sync_engine, "before_cursor_execute", _capture)
+    try:
+        selected = await CredentialService(integration_context).select(
+            api_vendor=_VENDOR,
+            api_name=_API_NAME,
+            api_version=_API_VERSION,
+            identity=_IDENTITY,
+            allowed_credential_ids=["cred_a"],
+        )
+    finally:
+        event.remove(sync_engine, "before_cursor_execute", _capture)
+
+    assert selected is not None
+    assert type(selected) is CredentialHandle
+    assert statements
+    assert not [s for s in statements for table in _SECRET_TABLES if table in s]
+
+
+async def test_a_handle_outside_the_boundary_loads_nothing(
+    integration_context: Context, clean_credentials: None
+) -> None:
+    """Injection re-checks the handle against the boundary before reading material."""
+    for cred_id in ("cred_a", "cred_b"):
+        await _seed_api_key(
+            integration_context,
+            cred_id=cred_id,
+            name=cred_id,
+            secret=f"sk-{cred_id}",  # pragma: allowlist secret
+        )
+    service = CredentialService(integration_context)
+    selected = await service.select(
+        api_vendor=_VENDOR,
+        api_name=_API_NAME,
+        api_version=_API_VERSION,
+        identity=_IDENTITY,
+        allowed_credential_ids=["cred_b"],
+    )
+    assert selected is not None
+
+    with pytest.raises(CredentialNotProvisionedError):
+        await service.inject(
+            api_vendor=_VENDOR,
+            api_name=_API_NAME,
+            api_version=_API_VERSION,
+            identity=_IDENTITY,
+            allowed_credential_ids=["cred_a"],
+            selected=selected,
+        )
+
+
+async def test_a_handle_is_rechecked_against_its_row(
+    integration_context: Context, clean_credentials: None
+) -> None:
+    """Only the handle's id is trusted: a row deactivated after selection loads nothing,
+    and a handle naming another API's credential is refused."""
+    await _seed_api_key(
+        integration_context,
+        cred_id="cred_a",
+        name="account-a",
+        secret="sk-a",  # pragma: allowlist secret
+    )
+    service = CredentialService(integration_context)
+    selected = await service.select(
+        api_vendor=_VENDOR,
+        api_name=_API_NAME,
+        api_version=_API_VERSION,
+        identity=_IDENTITY,
+        allowed_credential_ids=["cred_a"],
+    )
+    assert selected is not None
+
+    with pytest.raises(CredentialNotProvisionedError):
+        await service.inject(
+            api_vendor=_VENDOR,
+            api_name="refunds",
+            api_version=_API_VERSION,
+            identity=_IDENTITY,
+            selected=selected,
+        )
+
+    async with integration_context.control_db.session() as session:
+        await session.execute(
+            update(Credential).where(Credential.id == "cred_a").values(active=False)
+        )
+        await session.commit()
+    with pytest.raises(CredentialNotProvisionedError):
+        await service.inject(
+            api_vendor=_VENDOR,
+            api_name=_API_NAME,
+            api_version=_API_VERSION,
+            identity=_IDENTITY,
+            selected=selected,
+        )

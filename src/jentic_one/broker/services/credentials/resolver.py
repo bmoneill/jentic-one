@@ -1,4 +1,12 @@
-"""Credential resolver — loads and returns credential metadata for injection."""
+"""Credential resolver: selection (metadata) and material loading, kept apart.
+
+Selecting a credential is a policy-side step: it reads credential headers only
+and returns a :class:`CredentialHandle` that carries no secret material, so a
+policy decision point never touches ciphertext. Loading the material is a
+delivery-side step: :meth:`CredentialResolver.load` re-reads the row the
+handle names, checks it still applies to the API, and only then reads its
+secret columns.
+"""
 
 from __future__ import annotations
 
@@ -41,8 +49,14 @@ from jentic_one.shared.url import server_variables_compatible
 CredentialCandidateFilter = Callable[[list[str]], Awaitable[list[str]]]
 
 
-class ResolvedCredential(BaseModel):
-    """Result of credential resolution — enough data for inject_auth."""
+class CredentialHandle(BaseModel):
+    """A selected credential's metadata: which row, never its secret material.
+
+    This is what policy evaluation sees and what a decision names. The
+    delivery side turns it into a :class:`ResolvedCredential` with
+    :meth:`CredentialResolver.load`, which re-reads the row by id rather than
+    trusting anything here beyond the id.
+    """
 
     credential_id: str
     # Human-readable credential name from the stored row (`Credential.name`).
@@ -62,6 +76,10 @@ class ResolvedCredential(BaseModel):
     api_version: str | None = None
     scope_is_wildcard: bool = False
     server_variables: dict[str, str] | None = None
+
+
+class ResolvedCredential(CredentialHandle):
+    """A credential with its encrypted material loaded: enough data for inject_auth."""
 
     # bearer_token / api_key
     encrypted_secret: str | None = None
@@ -112,7 +130,65 @@ class CredentialResolver:
         server_variables_unresolved: bool = False,
         candidate_filter: CredentialCandidateFilter | None = None,
     ) -> ResolvedCredential:
-        """Resolve a single active credential for the API tuple.
+        """Select the credential for the API tuple, then load its material.
+
+        :meth:`select` followed by loading the winner's material, for callers
+        that both decide and deliver in one call (the selected row is already
+        in hand, so it is not re-read). Arguments and errors are :meth:`select`'s.
+        """
+        credential = await self._select_row(
+            api=api,
+            caller=caller,
+            credential_name=credential_name,
+            credential_id=credential_id,
+            allowed_credential_ids=allowed_credential_ids,
+            request_server_variables=request_server_variables,
+            server_variables_unresolved=server_variables_unresolved,
+            candidate_filter=candidate_filter,
+        )
+        return await self._load_row(credential)
+
+    async def select(
+        self,
+        *,
+        api: APIReference,
+        caller: str,
+        credential_name: str | None = None,
+        credential_id: str | None = None,
+        allowed_credential_ids: Collection[str] | None = None,
+        request_server_variables: Mapping[str, str] | None = None,
+        server_variables_unresolved: bool = False,
+        candidate_filter: CredentialCandidateFilter | None = None,
+    ) -> CredentialHandle:
+        """Select a single active credential for the API tuple, reading no secret.
+
+        Arguments and errors are :meth:`_select_row`'s.
+        """
+        credential = await self._select_row(
+            api=api,
+            caller=caller,
+            credential_name=credential_name,
+            credential_id=credential_id,
+            allowed_credential_ids=allowed_credential_ids,
+            request_server_variables=request_server_variables,
+            server_variables_unresolved=server_variables_unresolved,
+            candidate_filter=candidate_filter,
+        )
+        return self._to_handle(credential)
+
+    async def _select_row(
+        self,
+        *,
+        api: APIReference,
+        caller: str,
+        credential_name: str | None = None,
+        credential_id: str | None = None,
+        allowed_credential_ids: Collection[str] | None = None,
+        request_server_variables: Mapping[str, str] | None = None,
+        server_variables_unresolved: bool = False,
+        candidate_filter: CredentialCandidateFilter | None = None,
+    ) -> Credential:
+        """Select a single active credential's header row for the API tuple.
 
         Args:
             api: API vendor/name/version tuple to resolve credentials for.
@@ -290,26 +366,70 @@ class CredentialResolver:
                 candidates=[self._to_candidate(c) for c in matches],
             )
 
-        credential = matches[0]
-        stored_type = StoredCredentialType(credential.type)
-        wire_type = to_wire(stored_type)
+        return matches[0]
 
-        # ``list_by_vendor`` returns headers only; read secret material for
-        # the single winner alone, so unbound/inactive/non-covering
-        # candidates' rows are never selected (and 404/409 read none).
+    async def load(
+        self,
+        handle: CredentialHandle,
+        *,
+        api: APIReference,
+        allowed_credential_ids: Collection[str] | None = None,
+    ) -> ResolvedCredential:
+        """Load the encrypted material of the credential *handle* names.
+
+        The row is re-read by id: nothing in *handle* but the id is trusted, so
+        a handle naming a row outside the injection boundary, a deactivated
+        row, or one that no longer covers *api* loads nothing and raises
+        :class:`CredentialNotProvisionedError`. Only that one row's secret
+        columns are read.
+        """
+        if allowed_credential_ids is not None and handle.credential_id not in set(
+            allowed_credential_ids
+        ):
+            raise CredentialNotProvisionedError(api.vendor, api.name, api.version)
+        async with self._ctx.control_db.read_session() as session:
+            credential = await CredentialRepository.get_header(session, handle.credential_id)
+            if credential is None or not credential.active:
+                raise CredentialNotProvisionedError(api.vendor, api.name, api.version)
+            scope = canonical_credential_scope(
+                vendor=credential.api_vendor,
+                name=credential.api_name,
+                version=credential.api_version,
+            )
+            if not credential_covers(scope, vendor=api.vendor, name=api.name, version=api.version):
+                raise CredentialNotProvisionedError(api.vendor, api.name, api.version)
+        return await self._load_row(credential)
+
+    async def _load_row(self, credential: Credential) -> ResolvedCredential:
+        """Read the secret material of *credential* (one row) and build the result."""
         async with self._ctx.control_db.read_session() as session:
             await CredentialRepository.load_material(session, [credential])
-        resolved = self._build_resolved(credential, wire_type, stored_type)
-        return resolved.model_copy(
-            update={
-                "api_vendor": credential.api_vendor,
-                "api_name": credential.api_name,
-                "api_version": credential.api_version,
-                "scope_is_wildcard": (
-                    credential.api_name is None or credential.api_version is None
-                ),
-            }
-        )
+        stored_type = StoredCredentialType(credential.type)
+        resolved = self._build_resolved(credential, to_wire(stored_type), stored_type)
+        return resolved.model_copy(update=self._scope_fields(credential))
+
+    @staticmethod
+    def _scope_fields(credential: Credential) -> dict[str, object]:
+        return {
+            "api_vendor": credential.api_vendor,
+            "api_name": credential.api_name,
+            "api_version": credential.api_version,
+            "scope_is_wildcard": credential.api_name is None or credential.api_version is None,
+        }
+
+    @classmethod
+    def _to_handle(cls, credential: Credential) -> CredentialHandle:
+        """The selected row's metadata, read from its header alone."""
+        stored_type = StoredCredentialType(credential.type)
+        return CredentialHandle(
+            credential_id=credential.id,
+            name=credential.name,
+            created_by=credential.created_by,
+            wire_type=to_wire(stored_type),
+            stored_type=stored_type,
+            provider=credential.provider,
+            server_variables=credential.server_variables,
+        ).model_copy(update=cls._scope_fields(credential))
 
     async def _inactive_user_creators(self, candidates: Sequence[Credential]) -> set[str]:
         """Return ``usr_*`` creator ids whose admin-DB user row is disabled or deleted."""

@@ -180,10 +180,10 @@ def _patch_resolved(monkeypatch: pytest.MonkeyPatch, resolved: ResolvedCredentia
 
 
 def _patch_resolver(monkeypatch: pytest.MonkeyPatch, exc: Exception) -> None:
-    resolve = AsyncMock(side_effect=exc)
+    failing = AsyncMock(side_effect=exc)
     monkeypatch.setattr(
         "jentic_one.broker.services.credentials.orchestrator.CredentialResolver",
-        lambda ctx: MagicMock(resolve=resolve),
+        lambda ctx: MagicMock(resolve=failing, select=failing, load=failing),
     )
 
 

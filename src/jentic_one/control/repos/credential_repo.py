@@ -142,6 +142,20 @@ class CredentialRepository:
         return list(result.scalars().all())
 
     @staticmethod
+    async def get_header(session: AsyncSession, credential_id: str) -> Credential | None:
+        """Fetch one credential's header by id, with no secret material.
+
+        Like :meth:`list_by_vendor`, every secret-material child relationship
+        ``raise``s on access; call :meth:`load_material` for the material.
+        """
+        result = await session.execute(
+            select(Credential)
+            .where(Credential.id == credential_id)
+            .options(*(raiseload(getattr(Credential, rel)) for rel in _CHILD_RELATIONSHIPS))
+        )
+        return result.scalar_one_or_none()
+
+    @staticmethod
     async def load_material(session: AsyncSession, credentials: Sequence[Credential]) -> None:
         """Populate each credential's type-matching secret-material child.
 

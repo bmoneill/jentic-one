@@ -48,7 +48,7 @@ from jentic_one.broker.services.credentials.provisioning import (
     open_edit_provisioning_url,
     open_session_provisioning_url,
 )
-from jentic_one.broker.services.credentials.resolver import ResolvedCredential
+from jentic_one.broker.services.credentials.resolver import CredentialHandle
 from jentic_one.shared.access_guidance import ConnectTarget
 from jentic_one.shared.auth.identity import Identity
 from jentic_one.shared.broker.protocols import (
@@ -465,7 +465,7 @@ class ExecutionAuthorization:
     """
 
     allowed_credential_ids: list[str]
-    selected_credential: ResolvedCredential
+    selected_credential: CredentialHandle
     verdict: RuleVerdict = RuleVerdict.ALLOW
     matched_rule_id: str | None = None
 

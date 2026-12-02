@@ -520,7 +520,7 @@ async def test_missing_or_undecryptable_refresh_token_maps_to_reconnect(
             api_name="widgets",
             api_version="v1",
             identity=identity,
-            preresolved=resolved,
+            selected=resolved,
         )
     assert orch_exc.value.type == "credential_needs_reconnect"
 
@@ -577,7 +577,7 @@ async def test_undecryptable_refresh_token_is_undecryptable_not_invalid_grant(
             api_name="widgets",
             api_version="v1",
             identity=identity,
-            preresolved=resolved,
+            selected=resolved,
         )
     assert orch_exc.value.type == "credential_undecryptable"
     assert orch_exc.value.directive is not None
@@ -1326,7 +1326,7 @@ async def test_encryption_unavailable_maps_to_retryable_503(
             api_name="widgets",
             api_version="v1",
             identity=Identity(sub="agent_1", actor_type=ActorType.AGENT),
-            preresolved=resolved,
+            selected=resolved,
         )
 
     err = exc_info.value
@@ -1367,7 +1367,7 @@ async def test_encryption_access_denied_maps_to_prompt_human_503(
             api_name="widgets",
             api_version="v1",
             identity=Identity(sub="agent_1", actor_type=ActorType.AGENT),
-            preresolved=resolved,
+            selected=resolved,
         )
 
     err = exc_info.value

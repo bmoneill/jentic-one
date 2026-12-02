@@ -13,7 +13,7 @@ from __future__ import annotations
 
 import contextlib
 import uuid
-from collections.abc import Collection, Mapping
+from collections.abc import Awaitable, Callable, Collection, Mapping
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
@@ -65,6 +65,7 @@ from jentic_one.broker.services.credentials.provisioning import open_session_pro
 from jentic_one.broker.services.credentials.refresh import TokenRefresher
 from jentic_one.broker.services.credentials.resolver import (
     CredentialCandidateFilter,
+    CredentialHandle,
     CredentialResolver,
     ResolvedCredential,
 )
@@ -139,7 +140,7 @@ class CredentialService:
         credential_id: str | None = None,
         allowed_credential_ids: Collection[str] | None = None,
         trace_id: str | None = None,
-        preresolved: ResolvedCredential | None = None,
+        selected: CredentialHandle | None = None,
         request_server_variables: Mapping[str, str] | None = None,
         server_variables_unresolved: bool = False,
         use_key: str | None = None,
@@ -171,19 +172,28 @@ class CredentialService:
         the binding's use is charged once per key, so a retry of the same job
         never spends another one.
 
-        ``preresolved`` short-circuits resolution: the sync router's direct
-        path already ran :meth:`select` (it needed the credential id for rule
-        evaluation *before* any secret is decrypted), so injection reuses that
-        result instead of resolving twice.
+        ``selected`` short-circuits selection: the sync router's direct path
+        already ran :meth:`select` (it needed the credential id for rule
+        evaluation *before* any secret is read). Injection then loads the
+        material of that one credential only, re-reading its row by id and
+        checking it against ``allowed_credential_ids`` and the API, so the
+        handle is never trusted for more than which row to read.
         """
         if not api_vendor:
             return _EMPTY
 
         api = APIReference(vendor=api_vendor, name=api_name or "", version=api_version or "")
-        resolved = (
-            preresolved
-            if preresolved is not None
-            else await self._resolve_mapped(
+        if selected is not None:
+            handle = selected
+            load = self._resolver().load
+            resolved = await self._mapped(
+                api,
+                identity,
+                lambda: load(handle, api=api, allowed_credential_ids=allowed_credential_ids),
+                allowed_credential_ids=allowed_credential_ids,
+            )
+        else:
+            resolved = await self._resolve_mapped(
                 api,
                 identity,
                 credential_name=credential_name,
@@ -192,7 +202,6 @@ class CredentialService:
                 request_server_variables=request_server_variables,
                 server_variables_unresolved=server_variables_unresolved,
             )
-        )
         # Every call through a binding is a use of it, whether or not it then
         # succeeds: take it (and restart the idle clock) before anything below
         # can fail. Losing the race for the last use is refused like any ended
@@ -413,16 +422,16 @@ class CredentialService:
         method: str = "",
         path: str = "",
         candidate_filter: CredentialCandidateFilter | None = None,
-    ) -> ResolvedCredential | None:
-        """Resolve-only credential selection — no refresh, decrypt, or audit.
+    ) -> CredentialHandle | None:
+        """Credential selection only: no secret material, refresh, decrypt or audit.
 
         The direct-binding path (theme-5 Phase 2) must know *which* credential
         was selected **before** permission rules can be evaluated (rules are
         keyed on the ``(agent, credential)`` binding) — and enforcement must
         happen before any secret is touched or a ``CREDENTIAL_ACCESSED`` audit
-        event fires. This runs the same resolution + error mapping as
-        :meth:`inject` and returns the resolved metadata; pass it back to
-        :meth:`inject` as ``preresolved`` to avoid resolving twice.
+        event fires. This runs the same selection + error mapping as
+        :meth:`inject` and returns the selected credential's metadata (no
+        ciphertext); pass it back to :meth:`inject` as ``selected``.
 
         ``method`` / ``path`` are the request's, for the 424 directive's
         ``suggested_rules``. ``candidate_filter`` narrows policy-applicable ties
@@ -434,18 +443,29 @@ class CredentialService:
         if not api_vendor:
             return None
         api = APIReference(vendor=api_vendor, name=api_name or "", version=api_version or "")
-        return await self._resolve_mapped(
+        select = self._resolver().select
+        return await self._mapped(
             api,
             identity,
-            credential_name=credential_name,
-            credential_id=credential_id,
+            lambda: select(
+                api=api,
+                caller=identity.sub,
+                credential_name=credential_name,
+                credential_id=credential_id,
+                allowed_credential_ids=allowed_credential_ids,
+                request_server_variables=request_server_variables,
+                server_variables_unresolved=server_variables_unresolved,
+                candidate_filter=candidate_filter,
+            ),
             allowed_credential_ids=allowed_credential_ids,
-            request_server_variables=request_server_variables,
-            server_variables_unresolved=server_variables_unresolved,
             method=method,
             path=path,
-            candidate_filter=candidate_filter,
         )
+
+    def _resolver(self) -> CredentialResolver:
+        if self._candidate_scopes_out is not None:
+            return CredentialResolver(self._ctx, candidate_scopes_out=self._candidate_scopes_out)
+        return CredentialResolver(self._ctx)
 
     async def _resolve_mapped(
         self,
@@ -457,23 +477,13 @@ class CredentialService:
         allowed_credential_ids: Collection[str] | None,
         request_server_variables: Mapping[str, str] | None = None,
         server_variables_unresolved: bool = False,
-        method: str = "",
-        path: str = "",
-        candidate_filter: CredentialCandidateFilter | None = None,
     ) -> ResolvedCredential:
-        """Resolve via ``CredentialResolver``, mapping errors to the broker taxonomy.
-
-        Shared by :meth:`inject` and :meth:`select` so both surfaces render
-        identical problem+json for the resolve-phase failures
-        (424/400/409).
-        """
-        try:
-            resolver = (
-                CredentialResolver(self._ctx, candidate_scopes_out=self._candidate_scopes_out)
-                if self._candidate_scopes_out is not None
-                else CredentialResolver(self._ctx)
-            )
-            return await resolver.resolve(
+        """Select and load in one step, with the broker's error mapping."""
+        resolve = self._resolver().resolve
+        return await self._mapped(
+            api,
+            identity,
+            lambda: resolve(
                 api=api,
                 caller=identity.sub,
                 credential_name=credential_name,
@@ -481,8 +491,28 @@ class CredentialService:
                 allowed_credential_ids=allowed_credential_ids,
                 request_server_variables=request_server_variables,
                 server_variables_unresolved=server_variables_unresolved,
-                candidate_filter=candidate_filter,
-            )
+            ),
+            allowed_credential_ids=allowed_credential_ids,
+        )
+
+    async def _mapped[T](
+        self,
+        api: APIReference,
+        identity: Identity,
+        call: Callable[[], Awaitable[T]],
+        *,
+        allowed_credential_ids: Collection[str] | None,
+        method: str = "",
+        path: str = "",
+    ) -> T:
+        """Run a resolver step, mapping its errors to the broker taxonomy.
+
+        Shared by selection, loading and the combined path so every surface
+        renders identical problem+json for the resolve-phase failures
+        (424/400/409).
+        """
+        try:
+            return await call()
         except CredentialServerVariableMismatchError as exc:
             # Ordered before the generic 424: a credential exists here, so the
             # connect-flow directive that one builds cannot fix the call.
