@@ -50,11 +50,11 @@ def binding_without_a_use_count(monkeypatch: pytest.MonkeyPatch) -> None:
     stubbed as absent (nothing to take). The real take runs against a real
     admin DB in ``tests/integration/broker/test_binding_use_repo.py``."""
     monkeypatch.setattr(
-        "jentic_one.broker.services.credentials.orchestrator.BindingUseRepository.take_use",
+        "jentic_one.broker.services.policy.binding_use.BindingUseRepository.take_use",
         AsyncMock(return_value=True),
     )
     monkeypatch.setattr(
-        "jentic_one.broker.services.credentials.orchestrator.BindingUseRepository.record_use",
+        "jentic_one.broker.services.policy.binding_use.BindingUseRepository.record_use",
         AsyncMock(return_value=True),
     )
 
@@ -64,7 +64,7 @@ async def test_credential_name_none_when_header_absent(monkeypatch: pytest.Monke
     """When Jentic-Credential-Name is absent, credential_name=None is forwarded."""
     captured: dict[str, Any] = {}
 
-    original_resolve = AsyncMock(
+    original_select = AsyncMock(
         return_value=MagicMock(
             credential_id="cred_1",
             wire_type=MagicMock(value="api_key"),
@@ -76,7 +76,7 @@ async def test_credential_name_none_when_header_absent(monkeypatch: pytest.Monke
     )
 
     def fake_resolver(ctx: Any) -> MagicMock:
-        async def _resolve(
+        async def _select(
             *,
             api: Any,
             caller: str,
@@ -88,9 +88,9 @@ async def test_credential_name_none_when_header_absent(monkeypatch: pytest.Monke
             candidate_filter: Any = None,
         ) -> Any:
             captured["credential_name"] = credential_name
-            return await original_resolve(api=api, caller=caller, credential_name=credential_name)
+            return await original_select(api=api, caller=caller, credential_name=credential_name)
 
-        return MagicMock(resolve=_resolve)
+        return MagicMock(select=_select, load=AsyncMock(return_value=original_select.return_value))
 
     monkeypatch.setattr(
         "jentic_one.broker.services.credentials.orchestrator.CredentialResolver", fake_resolver
@@ -122,7 +122,7 @@ async def test_credential_name_forwarded_when_header_present(
     """When Jentic-Credential-Name is set, the value is forwarded to the resolver."""
     captured: dict[str, Any] = {}
 
-    original_resolve = AsyncMock(
+    original_select = AsyncMock(
         return_value=MagicMock(
             credential_id="cred_1",
             wire_type=MagicMock(value="api_key"),
@@ -134,7 +134,7 @@ async def test_credential_name_forwarded_when_header_present(
     )
 
     def fake_resolver(ctx: Any) -> MagicMock:
-        async def _resolve(
+        async def _select(
             *,
             api: Any,
             caller: str,
@@ -146,9 +146,9 @@ async def test_credential_name_forwarded_when_header_present(
             candidate_filter: Any = None,
         ) -> Any:
             captured["credential_name"] = credential_name
-            return await original_resolve(api=api, caller=caller, credential_name=credential_name)
+            return await original_select(api=api, caller=caller, credential_name=credential_name)
 
-        return MagicMock(resolve=_resolve)
+        return MagicMock(select=_select, load=AsyncMock(return_value=original_select.return_value))
 
     monkeypatch.setattr(
         "jentic_one.broker.services.credentials.orchestrator.CredentialResolver", fake_resolver
@@ -189,7 +189,7 @@ async def test_ambiguous_response_contains_candidates(monkeypatch: pytest.Monkey
     resolve = AsyncMock(side_effect=exc)
     monkeypatch.setattr(
         "jentic_one.broker.services.credentials.orchestrator.CredentialResolver",
-        lambda ctx: MagicMock(resolve=resolve),
+        lambda ctx: MagicMock(select=resolve),
     )
 
     with pytest.raises(AmbiguousCredentialMatchError) as raised:
@@ -224,7 +224,7 @@ async def test_invalid_credential_name_response_contains_candidates(
     resolve = AsyncMock(side_effect=exc)
     monkeypatch.setattr(
         "jentic_one.broker.services.credentials.orchestrator.CredentialResolver",
-        lambda ctx: MagicMock(resolve=resolve),
+        lambda ctx: MagicMock(select=resolve),
     )
 
     with pytest.raises(InvalidCredentialNameError) as raised:

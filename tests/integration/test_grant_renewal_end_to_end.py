@@ -46,8 +46,8 @@ from jentic_one.auth.services.grant_renewer import AgentGrantRenewer
 from jentic_one.broker.core.errors import CredentialBindingExpiredError
 from jentic_one.broker.core.schemas import ExecuteRequestContext
 from jentic_one.broker.repos import CredentialBindingResolver
-from jentic_one.broker.services.credentials.orchestrator import CredentialService
 from jentic_one.broker.services.execution.authorization import derive_credential_bindings
+from jentic_one.broker.services.policy.binding_use import BindingUseSpender
 from jentic_one.broker.web.routers.execute import _hold_call, _renewable
 from jentic_one.control.core.schema.credentials import Credential
 from jentic_one.shared.auth.expiry import as_utc
@@ -928,7 +928,7 @@ async def test_losing_the_race_for_the_last_use_is_held_like_any_ended_binding(
     await _use_counted(ctx, remaining=0, after_expiry=after_expiry)
 
     with pytest.raises(CredentialBindingExpiredError) as lost:
-        await CredentialService(ctx).spend_binding_use(
+        await BindingUseSpender(ctx).spend(
             identity=parties.agent, credential_id=_CREDENTIAL, api=_API
         )
 
@@ -946,10 +946,10 @@ async def test_a_queued_job_is_charged_once_however_often_it_is_attempted(
 ) -> None:
     ctx = integration_context
     await _use_counted(ctx, remaining=3)
-    service = CredentialService(ctx)
+    service = BindingUseSpender(ctx)
 
     for _ in range(3):  # the worker retries the same job
-        await service.spend_binding_use(
+        await service.spend(
             identity=parties.agent, credential_id=_CREDENTIAL, api=_API, use_key="job_retried"
         )
 
@@ -961,15 +961,15 @@ async def test_separate_jobs_and_direct_calls_each_spend_a_use(
 ) -> None:
     ctx = integration_context
     await _use_counted(ctx, remaining=3)
-    service = CredentialService(ctx)
+    service = BindingUseSpender(ctx)
 
-    await service.spend_binding_use(
+    await service.spend(
         identity=parties.agent, credential_id=_CREDENTIAL, api=_API, use_key="job_one"
     )
-    await service.spend_binding_use(
+    await service.spend(
         identity=parties.agent, credential_id=_CREDENTIAL, api=_API, use_key="job_two"
     )
-    await service.spend_binding_use(identity=parties.agent, credential_id=_CREDENTIAL, api=_API)
+    await service.spend(identity=parties.agent, credential_id=_CREDENTIAL, api=_API)
 
     assert await _uses_left(ctx) == 0
 

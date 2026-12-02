@@ -111,11 +111,11 @@ def binding_without_a_use_count(monkeypatch: pytest.MonkeyPatch) -> None:
     stubbed as absent (nothing to take). The real take runs against a real
     admin DB in ``tests/integration/broker/test_binding_use_repo.py``."""
     monkeypatch.setattr(
-        "jentic_one.broker.services.credentials.orchestrator.BindingUseRepository.take_use",
+        "jentic_one.broker.services.policy.binding_use.BindingUseRepository.take_use",
         AsyncMock(return_value=True),
     )
     monkeypatch.setattr(
-        "jentic_one.broker.services.credentials.orchestrator.BindingUseRepository.record_use",
+        "jentic_one.broker.services.policy.binding_use.BindingUseRepository.record_use",
         AsyncMock(return_value=True),
     )
 
@@ -175,7 +175,11 @@ def _patch_refresher(monkeypatch: pytest.MonkeyPatch, exc: Exception) -> None:
 def _patch_resolved(monkeypatch: pytest.MonkeyPatch, resolved: ResolvedCredential) -> None:
     monkeypatch.setattr(
         "jentic_one.broker.services.credentials.orchestrator.CredentialResolver",
-        lambda ctx: MagicMock(resolve=AsyncMock(return_value=resolved)),
+        lambda ctx: MagicMock(
+            resolve=AsyncMock(return_value=resolved),
+            select=AsyncMock(return_value=resolved),
+            load=AsyncMock(return_value=resolved),
+        ),
     )
 
 

@@ -49,6 +49,7 @@ from jentic_one.broker.services.credentials.provisioning import (
     open_session_provisioning_url,
 )
 from jentic_one.broker.services.credentials.resolver import CredentialHandle
+from jentic_one.broker.services.policy.binding_use import BindingUseSpender
 from jentic_one.shared.access_guidance import ConnectTarget
 from jentic_one.shared.auth.identity import Identity
 from jentic_one.shared.broker.protocols import (
@@ -830,7 +831,7 @@ async def authorize_execution(
         # A refused call is still a call through the binding: it spends a use
         # and restarts the idle clock like any other. With none left, the
         # binding has ended and says so instead.
-        await CredentialService(ctx).spend_binding_use(
+        await BindingUseSpender(ctx).spend(
             identity=identity, credential_id=selected_credential.credential_id, api=api
         )
         # Two-variant deny split (#578): an empty rule list (nothing
