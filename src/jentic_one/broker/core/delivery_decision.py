@@ -15,19 +15,25 @@ The profile (``typ: jentic-decision+jwt``, version 1)::
              "api":  {"vendor", "name", "version"},
              "cred": {"id": <credential id>},
              "use":  <use key> | null,
+             "ath":  <sha256 hex of the agent token presented> | null,
+             "req":  {"m": <method>, "u": <upstream URL>, "b": <sha256 hex of body>} | null,
              "trace": <trace id> | null}
 
 Verification fails closed on any miss: algorithm allow-list (the header never
 picks it), pinned ``kid``, ``typ``, ``iss`` / ``aud``, ``exp`` / ``iat`` within
 a 2 s leeway, the ``cnf`` nonce hash this delivery minted for this call (so a
 decision is useless to any other call or process), a ``jti`` not seen before,
-the expected agent, API, credential and use key, and no claim outside the
-profile, at either level.
+the expected agent, API, credential, use key, agent token and request, and no
+claim outside the profile, at either level.
 
 ``cnf.nh`` binds a decision to its call until each request carries an
-ephemeral key of its own, when it becomes ``cnf.jkt``. Binding to the agent
-token (``ath``) and to the upstream request (``req``) is not done yet. The
-operator-facing summary is "Policy decisions and credential delivery" in
+ephemeral key of its own, when it becomes ``cnf.jkt``. ``ath`` binds it to the
+agent token the broker received (null for a queued job, which has none to
+present) and ``req`` to the request the broker is about to send: method,
+upstream URL as the broker checked it for egress (before the credential's
+own server variables are applied, which the credential, not the caller,
+supplies) and the body. ``exp`` is capped by the request's pre-dispatch
+deadline. The operator-facing summary is "Policy decisions and credential delivery" in
 ``docs/security/README.md``.
 """
 
@@ -60,13 +66,14 @@ IN_PROCESS_ISSUER = "jentic-one:policy:in-process"
 BROKER_AUDIENCE = "jentic-one:broker"
 
 _CLAIMS = frozenset(
-    {"iss", "aud", "iat", "exp", "jti", "cnf", "sub", "api", "cred", "use", "trace"}
+    {"iss", "aud", "iat", "exp", "jti", "cnf", "sub", "api", "cred", "use", "ath", "req", "trace"}
 )
 _NESTED_CLAIMS: Mapping[str, frozenset[str]] = {
     "cnf": frozenset({"nh"}),
     "api": frozenset({"vendor", "name", "version"}),
     "cred": frozenset({"id"}),
 }
+_REQ_CLAIMS = frozenset({"m", "u", "b"})
 # Bounds the replay record; a decision outlives it only if more than this many
 # were verified inside one decision lifetime by one verifier.
 _REPLAY_CAPACITY = 4096
@@ -88,6 +95,30 @@ def new_request_nonce() -> bytes:
 def nonce_binding(nonce: bytes) -> str:
     """The ``cnf.nh`` value binding a decision to *nonce*."""
     return base64.urlsafe_b64encode(hashlib.sha256(nonce).digest()).rstrip(b"=").decode()
+
+
+@dataclass(frozen=True, slots=True)
+class RequestDigest:
+    """The request a decision is bound to: what the broker is about to send.
+
+    ``body_sha256`` is the hex digest of the body bytes (of the empty string
+    when there is none), so a decision for one body is useless for another.
+    """
+
+    method: str
+    url: str
+    body_sha256: str
+
+    @classmethod
+    def of(cls, *, method: str, url: str, body: bytes | None) -> RequestDigest:
+        return cls(
+            method=method.upper(),
+            url=url,
+            body_sha256=hashlib.sha256(body or b"").hexdigest(),
+        )
+
+    def claim(self) -> dict[str, str]:
+        return {"m": self.method, "u": self.url, "b": self.body_sha256}
 
 
 @dataclass(frozen=True, slots=True)
@@ -130,21 +161,32 @@ class DecisionSigner:
         credential_id: str,
         use_key: str | None,
         trace_id: str | None,
+        agent_token_sha256: str | None = None,
+        request: RequestDigest | None = None,
+        ttl_seconds: int | None = None,
     ) -> tuple[str, str]:
-        """Sign a decision releasing *credential_id*; returns ``(token, jti)``."""
+        """Sign a decision releasing *credential_id*; returns ``(token, jti)``.
+
+        The decision lives ``ttl_seconds`` (at most the signer's own lifetime,
+        at least one second), so a caller with less budget left than a full
+        lifetime gets a decision that does not outlive it.
+        """
         now = int(time.time())
+        ttl = self._ttl if ttl_seconds is None else max(1, min(self._ttl, ttl_seconds))
         jti = uuid.uuid4().hex
         claims: dict[str, Any] = {
             "iss": self._issuer,
             "aud": self._audience,
             "iat": now,
-            "exp": now + self._ttl,
+            "exp": now + ttl,
             "jti": jti,
             "cnf": {"nh": binding},
             "sub": agent_id,
             "api": {"vendor": api.vendor, "name": api.name, "version": api.version},
             "cred": {"id": credential_id},
             "use": use_key,
+            "ath": agent_token_sha256,
+            "req": None if request is None else request.claim(),
             "trace": trace_id,
         }
         token = jwt.encode(
@@ -190,6 +232,8 @@ class DecisionVerifier:
         api: APIReference,
         credential_id: str,
         use_key: str | None,
+        agent_token_sha256: str | None = None,
+        request: RequestDigest | None = None,
     ) -> DecisionClaims:
         """Verify *token* for this call, or raise :class:`DecisionRejectedError`."""
         try:
@@ -245,6 +289,17 @@ class DecisionVerifier:
             raise DecisionRejectedError("credential")
         if claims.get("use") != use_key:
             raise DecisionRejectedError("use_key")
+        if claims.get("ath") != agent_token_sha256:
+            raise DecisionRejectedError("agent_token")
+        bound = claims.get("req")
+        if request is None:
+            if bound is not None:
+                raise DecisionRejectedError("request")
+        else:
+            if not isinstance(bound, dict) or set(bound) != _REQ_CLAIMS:
+                raise DecisionRejectedError("claim:req")
+            if bound != request.claim():
+                raise DecisionRejectedError("request")
         trace = claims.get("trace")
         if trace is not None and not isinstance(trace, str):
             raise DecisionRejectedError("claim:trace")

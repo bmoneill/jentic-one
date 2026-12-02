@@ -178,7 +178,10 @@ The broker keeps deciding which credential a call may use apart from
 delivering it. Selection reads credential metadata only. Before any secret is
 loaded, the policy decision point releases the selected credential with a
 signed decision (an ES256 JWS). The decision is bound to that one call by a
-nonce that delivery minted, accepted once, and valid for at most 30 seconds.
+nonce that delivery minted, to the agent token the broker received and to the
+upstream request it is about to send (method, URL and body), and accepted
+once. It is valid for at most 30 seconds, and never past the request's
+pre-dispatch deadline.
 Delivery verifies the decision and loads only the credential it names. A
 decision that fails verification returns `503 delivery_decision_rejected`.
 Nothing is loaded or sent, and the broker logs which check failed. Each

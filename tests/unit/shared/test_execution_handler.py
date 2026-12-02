@@ -98,6 +98,7 @@ class _FakeInjector:
         self.last_credential_id: str | None = None
         self.last_request_server_variables: Any = "unset"
         self.last_server_variables_unresolved: bool | None = None
+        self.last_request: tuple[str | None, str | None, bytes | None] | None = None
 
     async def inject(
         self,
@@ -113,7 +114,11 @@ class _FakeInjector:
         request_server_variables: Any = None,
         server_variables_unresolved: bool = False,
         use_key: str | None = None,
+        request_method: str | None = None,
+        request_url: str | None = None,
+        request_body: bytes | None = None,
     ) -> InjectedAuth:
+        self.last_request = (request_method, request_url, request_body)
         self.last_trace_id = trace_id
         self.last_use_key = use_key
         self.last_identity = identity
@@ -1768,3 +1773,26 @@ async def test_the_job_id_is_the_use_key_so_a_retry_is_never_charged_twice() -> 
     )
 
     assert injector.last_use_key == "job_charged_once"
+
+
+async def test_the_policy_decision_is_bound_to_the_jobs_request() -> None:
+    """The worker hands injection the call it is about to send, so the decision binds it."""
+    injector = _FakeInjector(InjectedAuth(headers={}, query_params={}, cookies={}))
+    handler = ExecutionHandler(
+        executor=_RecordingExecutor(
+            UpstreamExecResult(status_code=200, body=b"", content_type=None, duration_ms=1)
+        ),
+        credential_injector=injector,
+        execution_authorizer=_FakeAuthorizer(),
+        actor_status=_FakeActorStatus(),
+    )
+
+    await handler.execute(
+        "job_bound",
+        SessionScope(_FakeSession()),
+        payload=_payload(method="POST", body_b64=base64.b64encode(b'{"a":1}').decode()),
+        created_by="agt_abc123",
+        actor_type="agent",
+    )
+
+    assert injector.last_request == ("POST", "https://api.example.com/v1/things", b'{"a":1}')

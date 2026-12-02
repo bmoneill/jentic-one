@@ -70,6 +70,9 @@ class CredentialInjector(Protocol):
         request_server_variables: Mapping[str, str] | None = None,
         server_variables_unresolved: bool = False,
         use_key: str | None = None,
+        request_method: str | None = None,
+        request_url: str | None = None,
+        request_body: bytes | None = None,
     ) -> InjectedAuth:
         """Return the auth to apply; empty ``InjectedAuth`` when there is no credential path.
 
@@ -81,6 +84,10 @@ class CredentialInjector(Protocol):
         server-variable values of the request URL; a credential scoped to other
         values is not a match. ``use_key`` names the queued job, so the binding's
         use is charged once however many times the job is attempted.
+        ``request_method`` / ``request_url`` / ``request_body`` are the call
+        about to be sent (the URL as checked for egress, before the
+        credential's server variables apply); the policy decision is bound to
+        them. Omit them for a call with no upstream request to bind.
         """
         ...
 

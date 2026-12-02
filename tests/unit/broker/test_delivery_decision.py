@@ -15,6 +15,7 @@ from jentic_one.broker.core.delivery_decision import (
     DecisionRejectedError,
     DecisionSigner,
     DecisionVerifier,
+    RequestDigest,
     in_process_decision_keys,
     new_request_nonce,
     nonce_binding,
@@ -183,3 +184,72 @@ def test_garbage_is_rejected() -> None:
 def test_a_verifier_needs_a_key() -> None:
     with pytest.raises(ValueError, match="pinned key"):
         DecisionVerifier({}, issuer=IN_PROCESS_ISSUER, audience=BROKER_AUDIENCE)
+
+
+_REQUEST = RequestDigest.of(method="post", url="https://api.stripe.com/v1/charges", body=b'{"a":1}')
+
+
+def test_a_decision_bound_to_an_agent_token_and_request_verifies_for_them() -> None:
+    signer, verifier = in_process_decision_keys()
+    token = _signed(signer, agent_token_sha256="a" * 64, request=_REQUEST)
+
+    claims = verifier.verify(token, **_EXPECT, agent_token_sha256="a" * 64, request=_REQUEST)
+
+    assert claims.credential_id == "cred_abc"
+
+
+@pytest.mark.parametrize(
+    ("expect", "reason"),
+    [
+        ({"agent_token_sha256": "b" * 64}, "agent_token"),
+        ({"agent_token_sha256": None}, "agent_token"),
+        ({"request": None}, "request"),
+        (
+            {"request": RequestDigest.of(method="post", url=_REQUEST.url, body=b'{"a":2}')},
+            "request",
+        ),
+        (
+            {"request": RequestDigest.of(method="get", url=_REQUEST.url, body=b'{"a":1}')},
+            "request",
+        ),
+        (
+            {"request": RequestDigest.of(method="post", url="https://evil.test/", body=b'{"a":1}')},
+            "request",
+        ),
+    ],
+)
+def test_a_decision_for_another_token_or_request_is_rejected(
+    expect: dict[str, Any], reason: str
+) -> None:
+    signer, verifier = in_process_decision_keys()
+    token = _signed(signer, agent_token_sha256="a" * 64, request=_REQUEST)
+    expected = {"agent_token_sha256": "a" * 64, "request": _REQUEST, **expect}
+    assert _rejected(verifier, token, **expected) == reason
+
+
+def test_a_decision_that_binds_no_request_rejects_one_that_is_expected() -> None:
+    signer, verifier = in_process_decision_keys()
+    assert _rejected(verifier, _signed(signer), request=_REQUEST) == "claim:req"
+
+
+def test_a_decision_with_an_extra_request_claim_is_rejected() -> None:
+    key, signer, verifier = _pair()
+    claims = _claims(signer)
+    claims["req"] = {**_REQUEST.claim(), "x": "y"}
+    assert _rejected(verifier, _resign(key, claims), request=_REQUEST) == "claim:req"
+
+
+def test_a_decision_lives_no_longer_than_the_budget_it_was_given() -> None:
+    signer, _ = in_process_decision_keys()
+    now = int(time.time())
+
+    short, _ = signer.sign(**_EXPECT, trace_id=None, ttl_seconds=3)
+    floor, _ = signer.sign(**_EXPECT, trace_id=None, ttl_seconds=0)
+    full, _ = signer.sign(**_EXPECT, trace_id=None, ttl_seconds=3600)
+
+    def exp(token: str) -> int:
+        return int(jwt.decode(token, options={"verify_signature": False})["exp"])
+
+    assert exp(short) - now in (3, 4)
+    assert exp(floor) - now in (1, 2)
+    assert exp(full) - now in (30, 31)

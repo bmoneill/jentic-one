@@ -10,14 +10,17 @@ use-spend the in-process PDP performs runs against a real admin DB in
 
 from __future__ import annotations
 
+import time
 from datetime import UTC, datetime
 from unittest.mock import AsyncMock, MagicMock
 
+import jwt
 import pytest
 
 from jentic_one.broker.core.delivery_decision import (
     DecisionSigner,
     DecisionVerifier,
+    RequestDigest,
     in_process_decision_keys,
 )
 from jentic_one.broker.core.errors import (
@@ -38,6 +41,7 @@ from jentic_one.broker.services.policy import (
 from jentic_one.shared.auth.identity import Identity
 from jentic_one.shared.broker.protocols import ConnectableRegistration
 from jentic_one.shared.config import VendorRegistryConfig
+from jentic_one.shared.deadline import bind_request_deadline
 from jentic_one.shared.models import ActorType
 from jentic_one.shared.models.credentials import CredentialType, StoredCredentialType
 from jentic_one.shared.schemas import APIReference
@@ -87,6 +91,8 @@ class _RecordingPdp:
             "credential_id": request.credential_id,
             "use_key": request.use_key,
             "trace_id": request.trace_id,
+            "agent_token_sha256": request.identity.auth_token_sha256,
+            "request": request.request,
         }
         signed.update(self.rewrite)
         token, jti = self.signer.sign(**signed)  # type: ignore[arg-type]
@@ -359,3 +365,86 @@ async def test_an_out_of_boundary_handle_is_a_424(monkeypatch: pytest.MonkeyPatc
 class _NoRegistrations:
     async def list_active(self) -> tuple[ConnectableRegistration, ...]:
         return ()
+
+
+_REQUEST = {
+    "request_method": "POST",
+    "request_url": "https://api.stripe.com/v1/charges",
+    "request_body": b'{"a":1}',
+}
+
+
+@pytest.mark.asyncio
+async def test_the_pdp_is_told_the_request_and_a_bound_decision_loads_the_credential(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    resolver = _resolver(monkeypatch)
+    pdp, verifier = _recording()
+
+    with pytest.raises(_LoadedError):
+        await _inject(_service(pdp, verifier), **_REQUEST)
+
+    assert pdp.requests[0].request == RequestDigest.of(
+        method="POST", url="https://api.stripe.com/v1/charges", body=b'{"a":1}'
+    )
+    resolver.load.assert_awaited_once()
+
+
+@pytest.mark.parametrize(
+    ("rewrite", "reason"),
+    [
+        ({"request": None}, "claim:req"),
+        (
+            {"request": RequestDigest.of(method="POST", url="https://evil.test/", body=b"x")},
+            "request",
+        ),
+        ({"agent_token_sha256": "f" * 64}, "agent_token"),
+    ],
+)
+@pytest.mark.asyncio
+async def test_a_decision_not_bound_to_this_request_or_token_loads_nothing(
+    monkeypatch: pytest.MonkeyPatch, rewrite: dict[str, object], reason: str
+) -> None:
+    resolver = _resolver(monkeypatch)
+    pdp, verifier = _recording()
+    pdp.rewrite = rewrite
+
+    with pytest.raises(DeliveryDecisionRejectedError) as rejected:
+        await _inject(_service(pdp, verifier), **_REQUEST)
+
+    resolver.load.assert_not_awaited()
+    assert rejected.value.extra == {"reason": reason}
+
+
+@pytest.mark.asyncio
+async def test_the_in_process_pdp_binds_the_agent_token_and_caps_the_decision_by_the_deadline(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _spend(monkeypatch)
+    signer, verifier = in_process_decision_keys()
+    identity = _IDENTITY.model_copy(update={"auth_token_sha256": "a" * 64})
+    digest = RequestDigest.of(method="GET", url="https://api.stripe.com/v1/x", body=None)
+
+    with bind_request_deadline(5):
+        decision = await InProcessPdp(MagicMock(), signer).authorize_delivery(
+            DeliveryRequest(
+                identity=identity,
+                api=_API,
+                credential_id="cred_abc",
+                binding="nh",
+                request=digest,
+            )
+        )
+
+    claims = verifier.verify(
+        decision.token,
+        binding="nh",
+        agent_id="agent_42",
+        api=_API,
+        credential_id="cred_abc",
+        use_key=None,
+        agent_token_sha256="a" * 64,
+        request=digest,
+    )
+    assert claims.expires_at - int(time.time()) <= 6
+    assert jwt.decode(decision.token, options={"verify_signature": False})["ath"] == "a" * 64

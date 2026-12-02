@@ -67,6 +67,9 @@ class _StaticInjector:
         request_server_variables: Any = None,
         server_variables_unresolved: bool = False,
         use_key: str | None = None,
+        request_method: str | None = None,
+        request_url: str | None = None,
+        request_body: bytes | None = None,
     ) -> InjectedAuth:
         return self._injection
 

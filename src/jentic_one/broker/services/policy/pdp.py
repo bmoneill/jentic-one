@@ -13,15 +13,17 @@ on where the decision was made.
 
 from __future__ import annotations
 
+import math
 from collections.abc import Collection
 from dataclasses import dataclass
 from typing import Protocol, runtime_checkable
 
-from jentic_one.broker.core.delivery_decision import DecisionSigner
+from jentic_one.broker.core.delivery_decision import DecisionSigner, RequestDigest
 from jentic_one.broker.services.credentials.errors import CredentialNotProvisionedError
 from jentic_one.broker.services.policy.binding_use import BindingUseSpender
 from jentic_one.shared.auth.identity import Identity
 from jentic_one.shared.context import Context
+from jentic_one.shared.deadline import remaining_budget
 from jentic_one.shared.schemas import APIReference
 
 
@@ -34,7 +36,9 @@ class DeliveryRequest:
     boundary it derived. ``use_key`` names the unit of work a queued call
     belongs to, so its retries are charged once. ``binding`` is the hash of a
     nonce delivery minted for this call; the decision carries it back as
-    ``cnf``, so it is good for this call only.
+    ``cnf``, so it is good for this call only. ``request`` is the upstream
+    request about to be sent; the decision is bound to it, and to the agent
+    token the identity was authenticated with.
     """
 
     identity: Identity
@@ -44,6 +48,7 @@ class DeliveryRequest:
     allowed_credential_ids: Collection[str] | None = None
     use_key: str | None = None
     trace_id: str | None = None
+    request: RequestDigest | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -107,6 +112,8 @@ class InProcessPdp:
             api=request.api,
             use_key=request.use_key,
         )
+        # A decision never outlives the request's pre-dispatch deadline.
+        budget = remaining_budget()
         token, jti = self._signer.sign(
             binding=request.binding,
             agent_id=request.identity.sub,
@@ -114,6 +121,9 @@ class InProcessPdp:
             credential_id=request.credential_id,
             use_key=request.use_key,
             trace_id=request.trace_id,
+            agent_token_sha256=request.identity.auth_token_sha256,
+            request=request.request,
+            ttl_seconds=None if budget is None else math.ceil(budget),
         )
         return DeliveryDecision(
             token=token,

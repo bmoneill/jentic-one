@@ -544,6 +544,9 @@ class ExecutionHandler:
                 request_server_variables=server_variables,
                 server_variables_unresolved=server_variables_unresolved,
                 use_key=job_id,
+                request_method=method,
+                request_url=upstream_url,
+                request_body=body,
             )
             injected_defaults = server_variable_defaults
         # The sync route partitions upstream cookies by (actor, credential);

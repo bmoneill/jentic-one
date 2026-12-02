@@ -518,6 +518,7 @@ async def _resolve_credentials(
     selected: CredentialHandle | None = None,
     allowed_credential_ids: list[str] | None = None,
     credential_id: str | None = None,
+    body: bytes | None = None,
 ) -> InjectedAuth:
     """Resolve + inject credentials via the shared ``CredentialService``.
 
@@ -542,6 +543,9 @@ async def _resolve_credentials(
         selected=selected,
         request_server_variables=ctx_req.server_variables,
         server_variables_unresolved=ctx_req.server_variables_unresolved,
+        request_method=ctx_req.method,
+        request_url=ctx_req.upstream_url,
+        request_body=body,
     )
 
 
@@ -1037,6 +1041,7 @@ async def _execute_buffered(
             selected=selected_credential,
             allowed_credential_ids=allowed_credential_ids,
             credential_id=request.headers.get("jentic-credential-id"),
+            body=body,
         )
         set_current_cookie_scope(format_cookie_scope_key(identity.sub, injection.credential_id))
         ctx_req.upstream_url, forwarded = _apply_injection(
@@ -1118,6 +1123,7 @@ async def _handle_streaming(
             selected=selected,
             allowed_credential_ids=allowed_credential_ids,
             credential_id=request.headers.get("jentic-credential-id"),
+            body=body,
         )
         set_current_cookie_scope(format_cookie_scope_key(identity.sub, injection.credential_id))
         ctx_req.upstream_url, forwarded = _apply_injection(

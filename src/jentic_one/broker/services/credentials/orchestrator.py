@@ -21,6 +21,7 @@ from jentic_one.broker.core.delivery_decision import (
     DecisionClaims,
     DecisionRejectedError,
     DecisionVerifier,
+    RequestDigest,
     in_process_decision_keys,
     new_request_nonce,
     nonce_binding,
@@ -154,6 +155,9 @@ class CredentialService:
         request_server_variables: Mapping[str, str] | None = None,
         server_variables_unresolved: bool = False,
         use_key: str | None = None,
+        request_method: str | None = None,
+        request_url: str | None = None,
+        request_body: bytes | None = None,
     ) -> InjectedAuth:
         """Resolve + inject the credential for the API tuple.
 
@@ -181,6 +185,11 @@ class CredentialService:
         ``use_key`` names the unit of work the call belongs to (a queued job):
         the binding's use is charged once per key, so a retry of the same job
         never spends another one.
+
+        ``request_method`` / ``request_url`` / ``request_body`` describe the
+        upstream call about to be sent. The policy decision is bound to them
+        and to the agent token in ``identity``, and delivery refuses one that
+        does not match; without a method and URL the decision binds no request.
 
         ``selected`` short-circuits selection: the sync router's direct path
         already ran :meth:`select` (it needed the credential id for rule
@@ -222,6 +231,11 @@ class CredentialService:
         # this call, and is verified before anything is loaded: delivery acts
         # on the PDP's signed word, for this call only, and only once.
         nonce = new_request_nonce()
+        digest = (
+            RequestDigest.of(method=request_method, url=request_url, body=request_body)
+            if request_method and request_url
+            else None
+        )
         release = DeliveryRequest(
             identity=identity,
             api=api,
@@ -230,6 +244,7 @@ class CredentialService:
             allowed_credential_ids=allowed_credential_ids,
             use_key=use_key,
             trace_id=trace_id,
+            request=digest,
         )
         authorize = self._pdp.authorize_delivery
         decision = await self._mapped(
@@ -245,6 +260,7 @@ class CredentialService:
             api=api,
             handle=handle,
             use_key=use_key,
+            request=digest,
         )
         load = resolver.load
         resolved = await self._mapped(
@@ -516,6 +532,7 @@ class CredentialService:
         api: APIReference,
         handle: CredentialHandle,
         use_key: str | None,
+        request: RequestDigest | None,
     ) -> DecisionClaims:
         """The decision's claims if it releases *handle* for this call; else a 503.
 
@@ -532,6 +549,8 @@ class CredentialService:
                 api=api,
                 credential_id=handle.credential_id,
                 use_key=use_key,
+                agent_token_sha256=identity.auth_token_sha256,
+                request=request,
             )
         except DecisionRejectedError as exc:
             logger.warning(
