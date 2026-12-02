@@ -242,6 +242,7 @@ async def emit_credential_access(
     credential_name: str | None = None,
     actor_name: str | None = None,
     trace_id: str | None = None,
+    decision_jti: str | None = None,
 ) -> str:
     """Emit a credential-access audit event and return its ID.
 
@@ -268,7 +269,20 @@ async def emit_credential_access(
     tuple alone is three ``String(100)`` columns, which with two named entities
     would otherwise overflow ``Event.summary`` and take down credential
     injection for a cosmetic reason.
+
+    ``decision_jti`` names the signed policy decision that released the
+    credential, joining the access to the decision that allowed it.
     """
+    data: dict[str, str] = {
+        "credential_id": credential_id,
+        "provider": provider,
+        "wire_type": wire_type,
+        "api_vendor": api_vendor,
+        "api_name": api_name,
+        "api_version": api_version,
+    }
+    if decision_jti is not None:
+        data["decision_jti"] = decision_jti
     api = summary_text(
         "/".join(part for part in (api_vendor, api_name, api_version) if part) or api_vendor
     )
@@ -283,12 +297,5 @@ async def emit_credential_access(
         trace_id=trace_id,
         actor_id=actor_id,
         actor_type=actor_type,
-        data={
-            "credential_id": credential_id,
-            "provider": provider,
-            "wire_type": wire_type,
-            "api_vendor": api_vendor,
-            "api_name": api_name,
-            "api_version": api_version,
-        },
+        data=data,
     )

@@ -172,6 +172,24 @@ values and retained backups. `jentic_one keys rotate` re-encrypts stored
 values with the active key, and `keys verify-retired` certifies when an old key
 can be removed.
 
+### Policy decisions and credential delivery
+
+The broker keeps deciding which credential a call may use apart from
+delivering it. Selection reads credential metadata only. Before any secret is
+loaded, the policy decision point releases the selected credential with a
+signed decision (an ES256 JWS). The decision is bound to that one call by a
+nonce that delivery minted, accepted once, and valid for at most 30 seconds.
+Delivery verifies the decision and loads only the credential it names. A
+decision that fails verification returns `503 delivery_decision_rejected`.
+Nothing is loaded or sent, and the broker logs which check failed. Each
+`credential.accessed` event carries the `decision_jti` of the decision that
+released the credential.
+
+Today the decision point runs in the broker process with a key generated per
+request handler, so there is nothing to configure. Running it as a separate
+service, so that a compromised decision point holds no credential keys, is
+planned.
+
 ### Feeding the encryption key with `material_file` — two worked patterns
 
 systemd (`LoadCredential` places the secret on a private tmpfs, readable only

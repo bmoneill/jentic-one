@@ -219,6 +219,18 @@ class CredentialEncryptionUnavailableError(BrokerError):
     default_type = "encryption_unavailable"
 
 
+class DeliveryDecisionRejectedError(BrokerError):
+    """Credential delivery refused the policy decision it was given (503).
+
+    The decision's signature, key, audience, lifetime, call binding or claims
+    did not check out, so no credential was loaded and nothing was sent. The
+    request was not dispatched and a fresh decision may verify, so the agent
+    may retry.
+    """
+
+    default_type = "delivery_decision_rejected"
+
+
 class CredentialEncryptionAccessDeniedError(BrokerError):
     """The encryption backend refused to decrypt a credential (503).
 

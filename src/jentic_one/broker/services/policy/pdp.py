@@ -17,6 +17,7 @@ from collections.abc import Collection
 from dataclasses import dataclass
 from typing import Protocol, runtime_checkable
 
+from jentic_one.broker.core.delivery_decision import DecisionSigner
 from jentic_one.broker.services.credentials.errors import CredentialNotProvisionedError
 from jentic_one.broker.services.policy.binding_use import BindingUseSpender
 from jentic_one.shared.auth.identity import Identity
@@ -31,12 +32,15 @@ class DeliveryRequest:
     ``credential_id`` comes from a selection the PDP made (or, for queued
     work, re-made) for this call; ``allowed_credential_ids`` is the injection
     boundary it derived. ``use_key`` names the unit of work a queued call
-    belongs to, so its retries are charged once.
+    belongs to, so its retries are charged once. ``binding`` is the hash of a
+    nonce delivery minted for this call; the decision carries it back as
+    ``cnf``, so it is good for this call only.
     """
 
     identity: Identity
     api: APIReference
     credential_id: str
+    binding: str
     allowed_credential_ids: Collection[str] | None = None
     use_key: str | None = None
     trace_id: str | None = None
@@ -46,10 +50,14 @@ class DeliveryRequest:
 class DeliveryDecision:
     """The PDP's approval to deliver one credential for one call.
 
-    Delivery reads the material of ``credential_id`` only, and only for this
-    agent and API.
+    ``token`` is the signed decision (see ``broker/core/delivery_decision.py``);
+    delivery verifies it and acts on its claims, not on the plain fields here,
+    which are for logging. It reads the material of the credential the token
+    names only, and only for this agent and API.
     """
 
+    token: str
+    jti: str
     agent_id: str
     credential_id: str
     api: APIReference
@@ -67,7 +75,8 @@ class PolicyDecisionPoint(Protocol):
         A credential outside ``request.allowed_credential_ids`` is refused with
         ``CredentialNotProvisionedError``, as if selection had found none.
 
-        Approving spends one use of the agent's binding. A binding whose uses
+        Approving signs a decision bound to ``request.binding`` and spends one
+        use of the agent's binding. A binding whose uses
         ran out meanwhile raises ``CredentialBindingExpiredError``, which the
         execute route turns into a renewal hold or a 403.
         """
@@ -75,10 +84,14 @@ class PolicyDecisionPoint(Protocol):
 
 
 class InProcessPdp:
-    """The PDP running inside the broker process: today's policy code, behind the seam."""
+    """The PDP running inside the broker process: today's policy code, behind the seam.
 
-    def __init__(self, ctx: Context) -> None:
+    It signs with *signer*, whose key delivery's verifier pins.
+    """
+
+    def __init__(self, ctx: Context, signer: DecisionSigner) -> None:
         self._ctx = ctx
+        self._signer = signer
 
     async def authorize_delivery(self, request: DeliveryRequest) -> DeliveryDecision:
         allowed = request.allowed_credential_ids
@@ -94,7 +107,17 @@ class InProcessPdp:
             api=request.api,
             use_key=request.use_key,
         )
+        token, jti = self._signer.sign(
+            binding=request.binding,
+            agent_id=request.identity.sub,
+            api=request.api,
+            credential_id=request.credential_id,
+            use_key=request.use_key,
+            trace_id=request.trace_id,
+        )
         return DeliveryDecision(
+            token=token,
+            jti=jti,
             agent_id=request.identity.sub,
             credential_id=request.credential_id,
             api=request.api,

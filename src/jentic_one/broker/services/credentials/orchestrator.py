@@ -17,6 +17,14 @@ from typing import Any
 
 import structlog
 
+from jentic_one.broker.core.delivery_decision import (
+    DecisionClaims,
+    DecisionRejectedError,
+    DecisionVerifier,
+    in_process_decision_keys,
+    new_request_nonce,
+    nonce_binding,
+)
 from jentic_one.broker.core.directives import (
     AgentDirective,
     ambiguous_credential_binding_directive,
@@ -36,6 +44,7 @@ from jentic_one.broker.core.errors import (
     CredentialNeedsReconnectError,
     CredentialRefreshTransientError,
     CredentialUndecryptableError,
+    DeliveryDecisionRejectedError,
     InvalidCredentialNameError,
 )
 from jentic_one.broker.core.errors import (
@@ -65,6 +74,7 @@ from jentic_one.broker.services.credentials.resolver import (
     ResolvedCredential,
 )
 from jentic_one.broker.services.policy.pdp import (
+    DeliveryDecision,
     DeliveryRequest,
     InProcessPdp,
     PolicyDecisionPoint,
@@ -111,11 +121,19 @@ class CredentialService:
         connect_registrations: ConnectableRegistrationSourceProtocol | None = None,
         candidate_scopes_out: dict[str, CredentialScope] | None = None,
         pdp: PolicyDecisionPoint | None = None,
+        verifier: DecisionVerifier | None = None,
     ) -> None:
         self._ctx = ctx
-        # Where delivery asks for its release; in-process unless a deployment
-        # runs the PDP apart from credential delivery.
-        self._pdp: PolicyDecisionPoint = pdp if pdp is not None else InProcessPdp(ctx)
+        # Where delivery asks for its release, and how it checks the signed
+        # answer. In-process by default, with a key that never leaves this
+        # object; a PDP run elsewhere comes with a verifier pinning its keys.
+        if pdp is None:
+            signer, verifier = in_process_decision_keys()
+            pdp = InProcessPdp(ctx, signer)
+        elif verifier is None:
+            raise ValueError("a PolicyDecisionPoint needs a DecisionVerifier pinning its keys")
+        self._pdp: PolicyDecisionPoint = pdp
+        self._verifier: DecisionVerifier = verifier
         # Shared OAuth-app registrations the 424 directive may suggest; ``None``
         # reads them from the control DB on the denial path.
         self._connect_registrations = connect_registrations
@@ -199,10 +217,16 @@ class CredentialService:
         # whether or not it then succeeds, so the release spends that use (and
         # restarts the idle clock) here; losing the race for the last use is
         # refused like any ended binding.
+        #
+        # The release comes back signed and bound to a nonce minted here for
+        # this call, and is verified before anything is loaded: delivery acts
+        # on the PDP's signed word, for this call only, and only once.
+        nonce = new_request_nonce()
         release = DeliveryRequest(
             identity=identity,
             api=api,
             credential_id=handle.credential_id,
+            binding=nonce_binding(nonce),
             allowed_credential_ids=allowed_credential_ids,
             use_key=use_key,
             trace_id=trace_id,
@@ -214,12 +238,19 @@ class CredentialService:
             lambda: authorize(release),
             allowed_credential_ids=allowed_credential_ids,
         )
+        claims = self._verified(
+            decision,
+            binding=release.binding,
+            identity=identity,
+            api=api,
+            handle=handle,
+            use_key=use_key,
+        )
         load = resolver.load
-        released = handle.model_copy(update={"credential_id": decision.credential_id})
         resolved = await self._mapped(
             api,
             identity,
-            lambda: load(released, api=api, allowed_credential_ids=allowed_credential_ids),
+            lambda: load(handle, api=api, allowed_credential_ids=allowed_credential_ids),
             allowed_credential_ids=allowed_credential_ids,
         )
         try:
@@ -357,6 +388,7 @@ class CredentialService:
                     # Sanitised: emit_event raises on a malformed trace_id, and
                     # a 500 here would fail the whole execute request (#903).
                     trace_id=valid_trace_id_or_none(trace_id),
+                    decision_jti=claims.jti,
                 )
             return InjectedAuth(
                 headers=result.headers,
@@ -474,6 +506,45 @@ class CredentialService:
             method=method,
             path=path,
         )
+
+    def _verified(
+        self,
+        decision: DeliveryDecision,
+        *,
+        binding: str,
+        identity: Identity,
+        api: APIReference,
+        handle: CredentialHandle,
+        use_key: str | None,
+    ) -> DecisionClaims:
+        """The decision's claims if it releases *handle* for this call; else a 503.
+
+        A decision that fails verification means the PDP, or something between
+        it and delivery, is not to be trusted. Nothing was loaded or sent, so
+        fail closed with a retryable 503 and log which check failed (never the
+        token).
+        """
+        try:
+            return self._verifier.verify(
+                decision.token,
+                binding=binding,
+                agent_id=identity.sub,
+                api=api,
+                credential_id=handle.credential_id,
+                use_key=use_key,
+            )
+        except DecisionRejectedError as exc:
+            logger.warning(
+                "delivery_decision_rejected",
+                reason=exc.reason,
+                agent_id=identity.sub,
+                credential_id=handle.credential_id,
+                api_vendor=api.vendor,
+            )
+            raise DeliveryDecisionRejectedError(
+                detail="The policy decision for this call could not be verified",
+                extra={"reason": exc.reason},
+            ) from None
 
     def _resolver(self) -> CredentialResolver:
         if self._candidate_scopes_out is not None:

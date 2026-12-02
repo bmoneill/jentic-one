@@ -14,6 +14,7 @@ from cryptography.hazmat.primitives.asymmetric.ec import (
     SECP256R1,
     EllipticCurvePrivateKey,
     EllipticCurvePublicKey,
+    generate_private_key,
 )
 from cryptography.hazmat.primitives.serialization import (
     Encoding,
@@ -56,3 +57,13 @@ def ec_public_key_to_jwk(pub: EllipticCurvePublicKey, kid: str) -> dict[str, str
         "x": base64.urlsafe_b64encode(x_bytes).rstrip(b"=").decode(),
         "y": base64.urlsafe_b64encode(y_bytes).rstrip(b"=").decode(),
     }
+
+
+def generate_es256_private_key() -> EllipticCurvePrivateKey:
+    """A fresh P-256 private key, for a key that lives only in this process."""
+    return generate_private_key(SECP256R1())
+
+
+#: Key types for code outside this facade, which may not import ``cryptography``.
+ES256PrivateKey = EllipticCurvePrivateKey
+ES256PublicKey = EllipticCurvePublicKey

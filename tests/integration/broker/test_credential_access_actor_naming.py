@@ -172,3 +172,37 @@ async def test_credential_access_summary_names_the_acting_agent(
         f"for {_VENDOR}/{_API_NAME}/{_API_VERSION}"
     )
     assert _AGENT not in event.summary, "the summary must not show the agent as a raw id"
+
+
+async def test_credential_access_names_the_decision_that_released_it(
+    integration_context: Context, seeded_agent_and_credential: str
+) -> None:
+    """Each ``credential.accessed`` record carries the ``jti`` of the signed
+    policy decision that released the credential, so an access can be joined
+    to the decision that allowed it, and each access has its own."""
+    identity = await ApiKeyResolver(integration_context.admin_db).resolve(
+        seeded_agent_and_credential
+    )
+    assert identity is not None
+    service = CredentialService(integration_context)
+
+    for _ in range(2):
+        await service.inject(
+            api_vendor=_VENDOR, api_name=_API_NAME, api_version=_API_VERSION, identity=identity
+        )
+
+    async with integration_context.admin_db.session() as session:
+        events = (
+            (
+                await session.execute(
+                    select(Event).where(Event.type == EventType.CREDENTIAL_ACCESSED)
+                )
+            )
+            .scalars()
+            .all()
+        )
+
+    jtis = [event.data["decision_jti"] for event in events]
+    assert len(jtis) == 2
+    assert all(isinstance(jti, str) and jti for jti in jtis)
+    assert len(set(jtis)) == 2, "each access is released by its own decision"
