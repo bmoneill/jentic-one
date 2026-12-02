@@ -6,6 +6,7 @@ from jentic_one.broker.services.policy.pdp import (
     DeliveryRequest,
     InProcessPdp,
     PolicyDecisionPoint,
+    RenewalHold,
 )
 
 __all__ = [
@@ -14,4 +15,5 @@ __all__ = [
     "DeliveryRequest",
     "InProcessPdp",
     "PolicyDecisionPoint",
+    "RenewalHold",
 ]

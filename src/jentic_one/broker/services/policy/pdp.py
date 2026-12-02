@@ -19,8 +19,9 @@ from dataclasses import dataclass
 from typing import Protocol, runtime_checkable
 
 from jentic_one.broker.core.delivery_decision import DecisionSigner, RequestDigest
+from jentic_one.broker.core.errors import CredentialBindingExpiredError
 from jentic_one.broker.services.credentials.errors import CredentialNotProvisionedError
-from jentic_one.broker.services.policy.binding_use import BindingUseSpender
+from jentic_one.broker.services.policy.binding_use import BindingUseSpender, uses_exhausted_denial
 from jentic_one.shared.auth.identity import Identity
 from jentic_one.shared.context import Context
 from jentic_one.shared.deadline import remaining_budget
@@ -70,20 +71,40 @@ class DeliveryDecision:
     trace_id: str | None = None
 
 
+@dataclass(frozen=True, slots=True)
+class RenewalHold:
+    """The PDP's outcome when another call took the binding's last use first.
+
+    Not an approval: nothing is released. ``credential_id`` names the binding
+    that ended, and ``holds`` says whether its owner may renew it (the call is
+    then held for renewal) or the call is refused outright. It is plain data so
+    a PDP running elsewhere can return it over the wire; :meth:`error` is the
+    403 the execute route already turns into a hold or a refusal.
+    """
+
+    api: APIReference
+    credential_id: str
+    holds: bool
+
+    def error(self) -> CredentialBindingExpiredError:
+        return uses_exhausted_denial(self.api, credential_id=self.credential_id, holds=self.holds)
+
+
 @runtime_checkable
 class PolicyDecisionPoint(Protocol):
     """Decides whether credential delivery may go ahead for one call."""
 
-    async def authorize_delivery(self, request: DeliveryRequest) -> DeliveryDecision:
-        """Approve delivering ``request.credential_id`` for this call, or raise.
+    async def authorize_delivery(self, request: DeliveryRequest) -> DeliveryDecision | RenewalHold:
+        """Approve delivering ``request.credential_id`` for this call, or say why not.
 
         A credential outside ``request.allowed_credential_ids`` is refused with
         ``CredentialNotProvisionedError``, as if selection had found none.
 
         Approving signs a decision bound to ``request.binding`` and spends one
-        use of the agent's binding. A binding whose uses
-        ran out meanwhile raises ``CredentialBindingExpiredError``, which the
-        execute route turns into a renewal hold or a 403.
+        use of the agent's binding. A binding whose uses ran out meanwhile (the
+        last use went to another call) returns a :class:`RenewalHold`, which
+        delivery raises as ``CredentialBindingExpiredError`` for the execute
+        route to turn into a renewal hold or a 403.
         """
         ...
 
@@ -98,7 +119,7 @@ class InProcessPdp:
         self._ctx = ctx
         self._signer = signer
 
-    async def authorize_delivery(self, request: DeliveryRequest) -> DeliveryDecision:
+    async def authorize_delivery(self, request: DeliveryRequest) -> DeliveryDecision | RenewalHold:
         allowed = request.allowed_credential_ids
         if allowed is not None and request.credential_id not in set(allowed):
             # Selection never yields a credential outside the boundary it was
@@ -106,12 +127,21 @@ class InProcessPdp:
             # it as unprovisioned, before any use is spent.
             api = request.api
             raise CredentialNotProvisionedError(api.vendor, api.name, api.version)
-        await BindingUseSpender(self._ctx).spend(
-            identity=request.identity,
-            credential_id=request.credential_id,
-            api=request.api,
-            use_key=request.use_key,
-        )
+        try:
+            await BindingUseSpender(self._ctx).spend(
+                identity=request.identity,
+                credential_id=request.credential_id,
+                api=request.api,
+                use_key=request.use_key,
+            )
+        except CredentialBindingExpiredError as exc:
+            if exc.ended_credential_id is None:
+                raise
+            return RenewalHold(
+                api=request.api,
+                credential_id=exc.ended_credential_id,
+                holds=exc.holds_for_renewal,
+            )
         # A decision never outlives the request's pre-dispatch deadline.
         budget = remaining_budget()
         token, jti = self._signer.sign(

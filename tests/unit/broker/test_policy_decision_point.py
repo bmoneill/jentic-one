@@ -24,6 +24,7 @@ from jentic_one.broker.core.delivery_decision import (
     in_process_decision_keys,
 )
 from jentic_one.broker.core.errors import (
+    CredentialBindingExpiredError,
     CredentialNotProvisionedError,
     DeliveryDecisionRejectedError,
 )
@@ -36,7 +37,9 @@ from jentic_one.broker.services.policy import (
     DeliveryRequest,
     InProcessPdp,
     PolicyDecisionPoint,
+    RenewalHold,
 )
+from jentic_one.broker.services.policy.binding_use import uses_exhausted_denial
 from jentic_one.broker.services.policy.handle import CredentialHandle
 from jentic_one.shared.auth.identity import Identity
 from jentic_one.shared.broker.protocols import ConnectableRegistration
@@ -309,6 +312,7 @@ async def test_the_in_process_pdp_spends_one_use_and_signs(
     spend.assert_awaited_once_with(
         identity=_IDENTITY, credential_id="cred_abc", api=_API, use_key="job_1"
     )
+    assert isinstance(decision, DeliveryDecision)
     claims = verifier.verify(
         decision.token,
         binding="nh",
@@ -436,6 +440,7 @@ async def test_the_in_process_pdp_binds_the_agent_token_and_caps_the_decision_by
             )
         )
 
+    assert isinstance(decision, DeliveryDecision)
     claims = verifier.verify(
         decision.token,
         binding="nh",
@@ -448,3 +453,45 @@ async def test_the_in_process_pdp_binds_the_agent_token_and_caps_the_decision_by
     )
     assert claims.expires_at - int(time.time()) <= 6
     assert jwt.decode(decision.token, options={"verify_signature": False})["ath"] == "a" * 64
+
+
+@pytest.mark.parametrize("holds", [True, False])
+@pytest.mark.asyncio
+async def test_losing_the_last_use_is_a_renewal_hold_outcome_and_releases_nothing(
+    monkeypatch: pytest.MonkeyPatch, holds: bool
+) -> None:
+    spend = _spend(monkeypatch)
+    spend.side_effect = uses_exhausted_denial(_API, credential_id="cred_abc", holds=holds)
+    signer, _ = in_process_decision_keys()
+
+    outcome = await InProcessPdp(MagicMock(), signer).authorize_delivery(
+        DeliveryRequest(identity=_IDENTITY, api=_API, credential_id="cred_abc", binding="nh")
+    )
+
+    assert outcome == RenewalHold(api=_API, credential_id="cred_abc", holds=holds)
+    error = outcome.error() if isinstance(outcome, RenewalHold) else None
+    assert isinstance(error, CredentialBindingExpiredError)
+    assert (error.ended_credential_id, error.holds_for_renewal) == ("cred_abc", holds)
+
+
+@pytest.mark.asyncio
+async def test_delivery_raises_a_renewal_hold_and_loads_nothing(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    resolver = _resolver(monkeypatch)
+
+    class _HoldingPdp:
+        async def authorize_delivery(self, request: DeliveryRequest) -> RenewalHold:
+            return RenewalHold(api=request.api, credential_id=request.credential_id, holds=True)
+
+    _, verifier = in_process_decision_keys()
+    service = CredentialService(
+        _ctx(), connect_registrations=_NoRegistrations(), pdp=_HoldingPdp(), verifier=verifier
+    )
+
+    with pytest.raises(CredentialBindingExpiredError) as expired:
+        await _inject(service)
+
+    resolver.load.assert_not_awaited()
+    assert expired.value.ended_credential_id == "cred_abc"
+    assert expired.value.holds_for_renewal is True

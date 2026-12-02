@@ -58,6 +58,7 @@ from jentic_one.broker.services.policy.pdp import (
     DeliveryRequest,
     InProcessPdp,
     PolicyDecisionPoint,
+    RenewalHold,
 )
 from jentic_one.shared.auth.identity import Identity
 from jentic_one.shared.broker.protocols import ConnectableRegistrationSourceProtocol
@@ -230,6 +231,9 @@ class CredentialService:
             lambda: authorize(release),
             allowed_credential_ids=allowed_credential_ids,
         )
+        if isinstance(decision, RenewalHold):
+            # Nothing is released: the route holds the call for renewal or refuses it.
+            raise decision.error()
         claims = self._verified(
             decision,
             binding=release.binding,
