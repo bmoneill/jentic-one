@@ -460,7 +460,13 @@ type BrokerResilienceConfig struct {
 	// per-attempt connect/read timeout on the transport client. Exceeding it returns
 	// 504 with a ``wait`` agent directive; 0 disables the budget. Size ABOVE upstream
 	// read timeouts so a single healthy slow attempt isn't pre-empted by the envelope
-	// deadline.
+	// deadline. The same value separately bounds the work before dispatch (decrypting
+	// credentials, OAuth token refresh and its lock wait, encrypting held or queued
+	// payloads). That budget starts when the broker begins handling the request and
+	// starts again once a request body has been read, so upload time is not counted;
+	// the async job worker applies it from when it picks a job up. Running out there
+	// returns 503 ``encryption_unavailable`` if the time ran out waiting on the
+	// encryption backend, otherwise 504; nothing is sent upstream.
 	RequestDeadlineS float64 `json:"request_deadline_s" yaml:"request_deadline_s" mapstructure:"request_deadline_s"`
 
 	// Retry corresponds to the JSON schema field "retry".
@@ -971,6 +977,78 @@ type ControlSurfaceConfig struct {
 	Egress *ControlEgressConfig `json:"egress,omitempty,omitzero" yaml:"egress,omitempty" mapstructure:"egress,omitempty"`
 }
 
+// Audit-log entries for credential reads (the redacted metadata, never secrets).
+type CredentialReadAuditConfig struct {
+	// Within this many seconds, an identical read by the same actor (same action and
+	// the same credentials returned) is recorded once per process. 0 records every
+	// read.
+	DedupeSeconds float64 `json:"dedupe_seconds" yaml:"dedupe_seconds" mapstructure:"dedupe_seconds"`
+
+	// Which credential reads (``GET /credentials``, ``GET /credentials/{id}``, ``GET
+	// /credentials/{id}/agents``) write an audit entry. ``cross_owner`` (the default)
+	// records a read only when it returns a credential the caller did not create,
+	// such as an admin listing every owner's credentials or a shared-with-me read, so
+	// a single-user install writes none. ``all`` records every read; ``off`` records
+	// none.
+	Policy CredentialReadAuditConfigPolicy `json:"policy" yaml:"policy" mapstructure:"policy"`
+}
+
+type CredentialReadAuditConfigPolicy string
+
+const CredentialReadAuditConfigPolicyAll CredentialReadAuditConfigPolicy = "all"
+const CredentialReadAuditConfigPolicyCrossOwner CredentialReadAuditConfigPolicy = "cross_owner"
+const CredentialReadAuditConfigPolicyOff CredentialReadAuditConfigPolicy = "off"
+
+var enumValues_CredentialReadAuditConfigPolicy = []interface{}{
+	"off",
+	"cross_owner",
+	"all",
+}
+
+// UnmarshalJSON implements json.Unmarshaler.
+func (j *CredentialReadAuditConfigPolicy) UnmarshalJSON(value []byte) error {
+	var v string
+	if err := json.Unmarshal(value, &v); err != nil {
+		return err
+	}
+	var ok bool
+	for _, expected := range enumValues_CredentialReadAuditConfigPolicy {
+		if reflect.DeepEqual(v, expected) {
+			ok = true
+			break
+		}
+	}
+	if !ok {
+		return fmt.Errorf("invalid value (expected one of %#v): %#v", enumValues_CredentialReadAuditConfigPolicy, v)
+	}
+	*j = CredentialReadAuditConfigPolicy(v)
+	return nil
+}
+
+// UnmarshalJSON implements json.Unmarshaler.
+func (j *CredentialReadAuditConfig) UnmarshalJSON(value []byte) error {
+	var raw map[string]interface{}
+	if err := json.Unmarshal(value, &raw); err != nil {
+		return err
+	}
+	type Plain CredentialReadAuditConfig
+	var plain Plain
+	if err := json.Unmarshal(value, &plain); err != nil {
+		return err
+	}
+	if v, ok := raw["dedupe_seconds"]; !ok || v == nil {
+		plain.DedupeSeconds = 60.0
+	}
+	if 0 > plain.DedupeSeconds {
+		return fmt.Errorf("field %s: must be >= %v", "dedupe_seconds", 0)
+	}
+	if v, ok := raw["policy"]; !ok || v == nil {
+		plain.Policy = "cross_owner"
+	}
+	*j = CredentialReadAuditConfig(plain)
+	return nil
+}
+
 // Credentials subsystem configuration.
 type CredentialsConfig struct {
 	// Connect corresponds to the JSON schema field "connect".
@@ -984,6 +1062,9 @@ type CredentialsConfig struct {
 	// and ``device_authorization`` providers are always present, and the connect flow
 	// uses the ``direct_oauth2`` entry.
 	Providers CredentialsConfigProviders `json:"providers,omitempty,omitzero" yaml:"providers,omitempty" mapstructure:"providers,omitempty"`
+
+	// ReadAudit corresponds to the JSON schema field "read_audit".
+	ReadAudit *CredentialReadAuditConfig `json:"read_audit,omitempty,omitzero" yaml:"read_audit,omitempty" mapstructure:"read_audit,omitempty"`
 }
 
 // Credential providers keyed by provider id, which credentials name in their
@@ -1363,6 +1444,12 @@ type EncryptionConfig struct {
 	// this id.
 	ActiveId string `json:"active_id" yaml:"active_id" mapstructure:"active_id"`
 
+	// Encryption backend for credentials at rest. ``local`` (the default) uses the
+	// keyset below. Other names select a backend registered by an extension package,
+	// which reads its settings from its own config section; an unregistered name
+	// fails startup.
+	Backend string `json:"backend" yaml:"backend" mapstructure:"backend"`
+
 	// AES-256-GCM keys (32 bytes, base64) for credentials at rest. Every entry can
 	// decrypt; ids must be unique. Empty still boots, but credential writes and
 	// approval-gated executions then fail. Never remove a key that still has data
@@ -1383,6 +1470,12 @@ func (j *EncryptionConfig) UnmarshalJSON(value []byte) error {
 	}
 	if v, ok := raw["active_id"]; !ok || v == nil {
 		plain.ActiveId = "v1"
+	}
+	if v, ok := raw["backend"]; !ok || v == nil {
+		plain.Backend = "local"
+	}
+	if matched, _ := regexp.MatchString(`^[a-z0-9][a-z0-9_-]*$`, string(plain.Backend)); !matched {
+		return fmt.Errorf("field %s pattern match: must match %s", "Backend", `^[a-z0-9][a-z0-9_-]*$`)
 	}
 	*j = EncryptionConfig(plain)
 	return nil

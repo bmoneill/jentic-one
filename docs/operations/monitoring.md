@@ -59,7 +59,12 @@ Two append-only records, both in the **admin database** (which is why
   operator aggregates, gated behind `org:admin`); from the CLI via
   `jentic history`.
 - **Audit entries** — one per admin/control-plane mutation: actor (type, id,
-  session), action, target, timestamp, and trace id. Append-only by
+  session), action, target, timestamp, and trace id. Credential reads add
+  `credential.list` and `credential.read` entries per
+  `credentials.read_audit.policy` (default `cross_owner`: only reads that
+  return another owner's credentials), carrying the returned credential ids;
+  an identical read by the same actor within `dedupe_seconds` is recorded
+  once. Append-only by
   construction (the table carries no update column). Over the API via
   `GET /audit` (requires `audit:read`), which filters on `target_type`,
   `target_id`, `actor_id`, `origin`, `since`, and `until` (cursor-paginated
@@ -87,8 +92,14 @@ qualitative one, not just an ordering:
 | ---------- | --------------------------------------------------------------------- |
 | `info`     | Routine: a lifecycle step happened as intended (import completed, credential connected, agent registration approved). |
 | `warning`  | Needs attention soon; nothing has failed *yet* — an advisory, a denial, a credential approaching expiry (`credential.expiring_soon`, `broker.pbac_denied`, an unserved binding). |
-| `error`    | One thing failed (an execution, an import, a permanently dead-lettered job, an expired credential). |
+| `error`    | One thing failed (an execution, an import, a permanently dead-lettered job, an expired credential, an encryption key the backend refused: `encryption.access_denied`). |
 | `critical` | A failure *pattern* crossed an operator-configured threshold — not one failure but many of the same kind in a short window. |
+
+`encryption.access_denied` is deduplicated rather than emitted per request: a
+refused encryption grant fails every request that needs it, so each process
+raises one requires-action event per backend, key label, purpose, surface and
+operation every 5 minutes. It belongs to no user, so org admins see it. The
+requests themselves still get `503 encryption_access_denied`.
 
 `critical` is reserved to a single event type today,
 `execution.repeated_failure`: it emits `error` once an actor+credential+
