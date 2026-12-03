@@ -297,6 +297,27 @@ Broker surface configuration.
 | `broker.egress.dns_pinning_enabled` | boolean | `true` | `JENTIC__BROKER__EGRESS__DNS_PINNING_ENABLED` | Pin the outbound connection to the IP validated at connect time, closing the DNS-rebinding TOCTOU between pre-request validation and the runner's own resolution. Disable only to debug egress issues. |
 | `broker.server_timing` | boolean | `false` | `JENTIC__BROKER__SERVER_TIMING` | Emit a W3C `Server-Timing` header on execute responses with per-stage durations (`jentic-auth`, `jentic-egress`, `jentic-discover`, `jentic-rules`, `jentic-body`, `jentic-idempotency`, `jentic-cred`, `jentic-upstream`, `jentic-persist`, `jentic-total`) for authenticated callers. A broker-generated error raised before the upstream call lists the stages that ran without durations. `jentic-upstream` includes the circuit-breaker check, so a circuit-open `503` carries durations even though no upstream request was sent. Off by default: timing data aids side-channel probing and fingerprinting, so enable it only where callers are trusted with it (e.g. while diagnosing latency). Streaming responses carry only the stages known before the headers are sent (no `jentic-persist`). |
 
+## `policy`
+
+Policy decisions: in the broker's process, or a separate `policy` service.
+
+Credential delivery never releases a credential without a signed decision from the policy decision point (PDP). `in_process` (the default) makes the decision inside the broker with a key that exists only in that process, so nothing here needs setting. `remote` asks a `policy` service (a process run with `apps: [policy]`) over its internal API, so the broker needs no access to the policy data and the policy service has none to credential material.
+
+| Key | Type | Default | Env var | Description |
+| --- | ---- | ------- | ------- | ----------- |
+| `policy.mode` | "in_process" \| "remote" | `"in_process"` | `JENTIC__POLICY__MODE` | Where the broker's policy decisions are made. `in_process` runs the policy decision point inside the broker, signing with a key generated at boot. `remote` asks the `policy` service at `url`; a decision that cannot be obtained refuses the call (503 `policy_unavailable`) and nothing is sent upstream. |
+| `policy.url` | string | `""` | `JENTIC__POLICY__URL` | Base URL of the `policy` service's internal API (broker side, `mode: remote`), e.g. `http://policy:8080`. |
+| `policy.internal_token` | string (secret) \| null | `null` | `JENTIC__POLICY__INTERNAL_TOKEN` | Shared bearer token the broker presents to the `policy` service's internal API, and the service requires. Required by the `policy` surface and by a broker in `remote` mode. |
+| `policy.timeout_s` | number (> 0) | `2.0` | `JENTIC__POLICY__TIMEOUT_S` | Overall time (seconds) the broker waits for one decision from the `policy` service, bounded further by the request's own deadline. |
+| `policy.issuer` | string | `"jentic-one:policy"` | `JENTIC__POLICY__ISSUER` | `iss` the policy service stamps on decisions and the broker pins. |
+| `policy.audience` | string | `"jentic-one:broker"` | `JENTIC__POLICY__AUDIENCE` | `aud` the policy service stamps on decisions and the broker pins. |
+| `policy.decision_signing` | list of SigningKeyConfig | — | `JENTIC__POLICY__DECISION_SIGNING` | ES256 keys the `policy` service signs decisions with. The first entry signs; a broker in the same process or config also pins every entry's public half, so append the next key and later move it first to rotate. Required by the `policy` surface. |
+| `policy.decision_signing.<n>.kid` | string | *required* | `JENTIC__POLICY__DECISION_SIGNING__<N>__KID` | Key id published in the JWKS and stamped in the `kid` header of ID tokens signed with this key (`[a-zA-Z0-9_-]+`). |
+| `policy.decision_signing.<n>.private_key_pem` | string (secret) | *required* | `JENTIC__POLICY__DECISION_SIGNING__<N>__PRIVATE_KEY_PEM` | PEM-encoded EC P-256 private key used for ES256 signing. |
+| `policy.decision_verification` | list of DecisionVerificationKeyConfig | — | `JENTIC__POLICY__DECISION_VERIFICATION` | Public keys a broker pins to verify decisions, for a broker that must not hold the private signing keys. Keys are never fetched at runtime. |
+| `policy.decision_verification.<n>.kid` | string | *required* | `JENTIC__POLICY__DECISION_VERIFICATION__<N>__KID` | Key id the decision's `kid` header must name (`[a-zA-Z0-9_-]+`). |
+| `policy.decision_verification.<n>.spki_pem` | string | *required* | `JENTIC__POLICY__DECISION_VERIFICATION__<N>__SPKI_PEM` | PEM-encoded EC P-256 public key (SubjectPublicKeyInfo). |
+
 ## `control`
 
 Control surface configuration.
@@ -508,11 +529,11 @@ Settings for credential grant (agent binding) expiry.
 
 ## `apps`
 
-Surfaces this process serves: any of `registry`, `admin`, `control`, `auth`, or `broker` alone (the broker cannot be combined with other surfaces). Also decides which secrets production requires.
+Surfaces this process serves: any of `registry`, `admin`, `control`, `auth`, or `broker` or `policy` alone (neither can be combined with other surfaces). Also decides which secrets production requires.
 
 | Key | Type | Default | Env var | Description |
 | --- | ---- | ------- | ------- | ----------- |
-| `apps` | list of string | — | `JENTIC__APPS` | Surfaces this process serves: any of `registry`, `admin`, `control`, `auth`, or `broker` alone (the broker cannot be combined with other surfaces). Also decides which secrets production requires. |
+| `apps` | list of string | — | `JENTIC__APPS` | Surfaces this process serves: any of `registry`, `admin`, `control`, `auth`, or `broker` or `policy` alone (neither can be combined with other surfaces). Also decides which secrets production requires. |
 
 ## `state`
 

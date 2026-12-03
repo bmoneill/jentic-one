@@ -801,6 +801,27 @@
       "title": "DatabasesConfig",
       "type": "object"
     },
+    "DecisionVerificationKeyConfig": {
+      "description": "A public key the broker pins to verify the policy decision point's decisions.",
+      "properties": {
+        "kid": {
+          "description": "Key id the decision's ``kid`` header must name (``[a-zA-Z0-9_-]+``).",
+          "title": "Kid",
+          "type": "string"
+        },
+        "spki_pem": {
+          "description": "PEM-encoded EC P-256 public key (SubjectPublicKeyInfo).",
+          "title": "Spki Pem",
+          "type": "string"
+        }
+      },
+      "required": [
+        "kid",
+        "spki_pem"
+      ],
+      "title": "DecisionVerificationKeyConfig",
+      "type": "object"
+    },
     "DirectOAuth2ProviderConfig": {
       "description": "Configuration for a direct OAuth2 provider.",
       "properties": {
@@ -1785,6 +1806,79 @@
       "title": "PlatformClientConfig",
       "type": "object"
     },
+    "PolicyConfig": {
+      "description": "Policy decisions: in the broker's process, or a separate ``policy`` service.\n\nCredential delivery never releases a credential without a signed decision\nfrom the policy decision point (PDP). ``in_process`` (the default) makes the\ndecision inside the broker with a key that exists only in that process, so\nnothing here needs setting. ``remote`` asks a ``policy`` service (a process\nrun with ``apps: [policy]``) over its internal API, so the broker needs no\naccess to the policy data and the policy service has none to credential\nmaterial.",
+      "properties": {
+        "audience": {
+          "default": "jentic-one:broker",
+          "description": "``aud`` the policy service stamps on decisions and the broker pins.",
+          "title": "Audience",
+          "type": "string"
+        },
+        "decision_signing": {
+          "description": "ES256 keys the ``policy`` service signs decisions with. The first entry signs; a broker in the same process or config also pins every entry's public half, so append the next key and later move it first to rotate. Required by the ``policy`` surface.",
+          "items": {
+            "$ref": "#/$defs/SigningKeyConfig"
+          },
+          "title": "Decision Signing",
+          "type": "array"
+        },
+        "decision_verification": {
+          "description": "Public keys a broker pins to verify decisions, for a broker that must not hold the private signing keys. Keys are never fetched at runtime.",
+          "items": {
+            "$ref": "#/$defs/DecisionVerificationKeyConfig"
+          },
+          "title": "Decision Verification",
+          "type": "array"
+        },
+        "internal_token": {
+          "anyOf": [
+            {
+              "format": "password",
+              "type": "string",
+              "writeOnly": true
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Shared bearer token the broker presents to the ``policy`` service's internal API, and the service requires. Required by the ``policy`` surface and by a broker in ``remote`` mode.",
+          "title": "Internal Token"
+        },
+        "issuer": {
+          "default": "jentic-one:policy",
+          "description": "``iss`` the policy service stamps on decisions and the broker pins.",
+          "title": "Issuer",
+          "type": "string"
+        },
+        "mode": {
+          "default": "in_process",
+          "description": "Where the broker's policy decisions are made. ``in_process`` runs the policy decision point inside the broker, signing with a key generated at boot. ``remote`` asks the ``policy`` service at ``url``; a decision that cannot be obtained refuses the call (503 ``policy_unavailable``) and nothing is sent upstream.",
+          "enum": [
+            "in_process",
+            "remote"
+          ],
+          "title": "Mode",
+          "type": "string"
+        },
+        "timeout_s": {
+          "default": 2.0,
+          "description": "Overall time (seconds) the broker waits for one decision from the ``policy`` service, bounded further by the request's own deadline.",
+          "exclusiveMinimum": 0,
+          "title": "Timeout S",
+          "type": "number"
+        },
+        "url": {
+          "default": "",
+          "description": "Base URL of the ``policy`` service's internal API (broker side, ``mode: remote``), e.g. ``http://policy:8080``.",
+          "title": "Url",
+          "type": "string"
+        }
+      },
+      "title": "PolicyConfig",
+      "type": "object"
+    },
     "RateLimitConfig": {
       "description": "Per-caller token-bucket rate limit.\n\nKeyed on the resolved ``actor_id`` and enforced in a post-auth dependency\n(the actor isn't known at admission time, so this can't be a plain\npre-auth middleware). The token bucket itself lives on the shared-state\nbackend (``RateLimitStore``); with the memory backend the limit is\nper-instance, with Redis it is cluster-wide — no call-site change.",
       "properties": {
@@ -2629,7 +2723,7 @@
       "$ref": "#/$defs/AdminConfig"
     },
     "apps": {
-      "description": "Surfaces this process serves: any of ``registry``, ``admin``, ``control``, ``auth``, or ``broker`` alone (the broker cannot be combined with other surfaces). Also decides which secrets production requires.",
+      "description": "Surfaces this process serves: any of ``registry``, ``admin``, ``control``, ``auth``, or ``broker`` or ``policy`` alone (neither can be combined with other surfaces). Also decides which secrets production requires.",
       "items": {
         "type": "string"
       },
@@ -2671,6 +2765,9 @@
     },
     "observability": {
       "$ref": "#/$defs/ObservabilityConfig"
+    },
+    "policy": {
+      "$ref": "#/$defs/PolicyConfig"
     },
     "release_check": {
       "$ref": "#/$defs/ReleaseCheckConfig"

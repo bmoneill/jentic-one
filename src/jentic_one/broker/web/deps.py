@@ -22,6 +22,7 @@ from jentic_one.broker.core.errors import RateLimitExceededError
 from jentic_one.broker.core.proxy_headers import reconstruct_upstream_url
 from jentic_one.broker.core.server_timing import ServerTimingStage, stage_end, stage_start
 from jentic_one.broker.services.auth import CompositeTokenValidator
+from jentic_one.broker.services.credentials.orchestrator import CredentialService
 from jentic_one.broker.services.idempotency import SharedStateIdempotencyStore
 from jentic_one.broker.services.jobs import BrokerJobService
 from jentic_one.broker.services.policy.pdp import PolicyDecisionPoint
@@ -196,6 +197,14 @@ def get_policy_decision_point(request: Request) -> PolicyDecisionPoint:
     """Provide the policy decision point the execute route asks (what a caller may do)."""
     pdp: PolicyDecisionPoint = request.app.state.broker_pdp
     return pdp
+
+
+def get_credential_service(request: Request) -> CredentialService | None:
+    """The credential service the router and the worker share (``None`` when not installed)."""
+    service: CredentialService | None = getattr(
+        request.app.state, "broker_credential_service", None
+    )
+    return service
 
 
 async def require_execute_within_rate_limit(request: Request) -> Identity:

@@ -231,6 +231,17 @@ class DeliveryDecisionRejectedError(BrokerError):
     default_type = "delivery_decision_rejected"
 
 
+class PolicyUnavailableError(BrokerError):
+    """The policy decision point could not be reached or gave no usable answer (503).
+
+    Fail-closed: without a decision nothing is authorized, so the call is
+    refused before any credential is read or any request is sent. The agent
+    may retry, after ``Retry-After`` when one is given.
+    """
+
+    default_type = "policy_unavailable"
+
+
 class CredentialEncryptionAccessDeniedError(BrokerError):
     """The encryption backend refused to decrypt a credential (503).
 

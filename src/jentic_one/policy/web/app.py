@@ -1,0 +1,58 @@
+"""Policy service application factory — standalone (separate-service) only.
+
+The ``policy`` surface is the remote policy decision point: it derives what an
+agent may do, selects the credential, applies the rules and signs the decision
+that lets the broker release it. It serves only the internal decision API
+(``/internal/v1/decisions/*``, authenticated by the internal token) and the
+liveness probe, so the process itself is the internal listener: it has no
+route from agents and no path to any upstream. Like the broker it never
+combines with other surfaces (``__main__`` guards against it).
+"""
+
+from __future__ import annotations
+
+from fastapi import APIRouter, FastAPI
+
+from jentic_one.broker.core.delivery_decision import configured_decision_signer
+from jentic_one.broker.core.setup import BrokerCacheInvalidator, build_policy_components
+from jentic_one.broker.web.errors import install_broker_error_handlers
+from jentic_one.policy.web.routers import decisions
+from jentic_one.shared.context import Context
+from jentic_one.shared.web.app_factory import create_surface_app
+from jentic_one.shared.web.container import AppContainer
+from jentic_one.shared.web.health import make_health_router
+
+
+def _routers() -> list[tuple[APIRouter, str, list[str]]]:
+    return [
+        (make_health_router("policy"), "", ["policy"]),
+        (decisions.router, "", ["policy"]),
+    ]
+
+
+def create_app(ctx: Context, container: AppContainer | None = None) -> FastAPI:
+    """Create the policy FastAPI application for standalone deployment."""
+    app = create_surface_app(
+        ctx,
+        title="jentic-one-policy",
+        routers=_routers(),
+        enabled_apps={"policy"},
+        container=container,
+        include_instance_router=False,
+    )
+    # The same decision point the broker runs in-process, signing with the
+    # configured key; the broker's verifier pins the public half.
+    components = build_policy_components(ctx, configured_decision_signer(ctx.config.policy))
+    app.state.policy_pdp = components.pdp
+    app.state.policy_internal_token = ctx.config.policy.internal_token
+    invalidator = BrokerCacheInvalidator(
+        opaque=None,
+        api_key=None,
+        actor_status=None,
+        rule_evaluator=components.rule_evaluator,
+        credential_deriver=components.caching_deriver,
+    )
+    app.state.policy_cache_invalidator = invalidator
+    ctx.register_broker_cache_invalidator(invalidator)
+    install_broker_error_handlers(app)
+    return app

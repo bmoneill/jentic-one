@@ -121,6 +121,7 @@ from jentic_one.shared.config.platform import (
     ServerConfig,
     TelemetryConfig,
 )
+from jentic_one.shared.config.policy import DecisionVerificationKeyConfig, PolicyConfig
 from jentic_one.shared.config.registry import (
     CatalogConfig,
     IngestConfig,
@@ -162,6 +163,7 @@ __all__ = [
     "CredentialsConfig",
     "DatabaseConfig",
     "DatabasesConfig",
+    "DecisionVerificationKeyConfig",
     "DirectOAuth2ProviderConfig",
     "EgressConfig",
     "EncryptionConfig",
@@ -182,6 +184,7 @@ __all__ = [
     "ObservabilityConfig",
     "PipedreamProviderConfig",
     "PlatformClientConfig",
+    "PolicyConfig",
     "ProviderConfig",
     "PublicUrlMismatch",
     "RateLimitConfig",

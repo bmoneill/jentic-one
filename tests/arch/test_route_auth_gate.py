@@ -42,10 +42,12 @@ from typing import Any
 import pytest
 from fastapi import APIRouter, FastAPI
 from fastapi.routing import APIRoute, _IncludedRouter
+from pydantic import SecretStr
 
 from jentic_one.composition import build_app, build_context
 from jentic_one.mcp.app import McpChallengePlaceholder, McpMount
-from jentic_one.shared.config import load_config
+from jentic_one.shared.config import PolicyConfig, SigningKeyConfig, load_config
+from jentic_one.shared.crypto.signing import generate_es256_pem
 from jentic_one.shared.web import static as static_module
 from jentic_one.shared.web.deps import get_current_identity
 from jentic_one.shared.web.endpoint_permissions import (
@@ -72,6 +74,7 @@ APP_SHAPES: dict[str, list[str]] = {
     "auth": ["auth"],
     "registry": ["registry"],
     "broker": ["broker"],
+    "policy": ["policy"],
 }
 
 #: Schema-hidden (``include_in_schema=False``) public routes that are not in
@@ -115,6 +118,10 @@ SCHEMA_HIDDEN_PUBLIC_OPERATIONS: dict[str, str] = {
         "redirects to the static SPA asset."
     ),
 }
+
+#: The policy service's only unauthenticated route: its liveness probe. Every
+#: other route authenticates with the internal token.
+_POLICY_PUBLIC_PATHS: frozenset[str] = frozenset({"/health"})
 
 #: Raw Starlette routes (no FastAPI dependency tree to introspect).
 #: path -> (justification, allowed endpoint types or ``None`` for any).
@@ -243,7 +250,17 @@ def route_records(tmp_path_factory: pytest.TempPathFactory) -> list[RouteRecord]
     """
     bundle = tmp_path_factory.mktemp("spa-bundle")
     (bundle / "index.html").write_text("<!doctype html>", encoding="utf-8")
-    config = load_config(GATE_CONFIG)
+    config = load_config(GATE_CONFIG).model_copy(
+        update={
+            # The policy surface refuses to build without its token and a key.
+            "policy": PolicyConfig(
+                internal_token=SecretStr("gate-token"),  # pragma: allowlist secret
+                decision_signing=[
+                    SigningKeyConfig(kid="gate", private_key_pem=SecretStr(generate_es256_pem()))
+                ],
+            )
+        }
+    )
     records: list[RouteRecord] = []
     with pytest.MonkeyPatch.context() as mp:
         mp.setattr(static_module, "_resolve_static_dir", lambda: bundle)
@@ -267,6 +284,8 @@ def _is_declared_public(record: RouteRecord) -> bool:
         return True
     if not record.in_schema and record.operation_id in SCHEMA_HIDDEN_PUBLIC_OPERATIONS:
         return True
+    if record.shape == "policy":
+        return record.path in _POLICY_PUBLIC_PATHS
     return record.shape == "broker" and record.path in _BROKER_PUBLIC_PATHS
 
 
@@ -411,6 +430,7 @@ def test_public_declarations_are_not_stale(route_records: list[RouteRecord]) -> 
     keys = {(r.method, r.path) for r in route_records if not r.opaque}
     opaque_paths = {r.path for r in route_records if r.opaque}
     broker_paths = {r.path for r in route_records if r.shape == "broker"}
+    policy_paths = {r.path for r in route_records if r.shape == "policy"}
     stale = [
         *(f"PUBLIC_OPERATION_IDS: {i!r}" for i in sorted(PUBLIC_OPERATION_IDS - route_ids)),
         *(
@@ -423,6 +443,7 @@ def test_public_declarations_are_not_stale(route_records: list[RouteRecord]) -> 
             for p in sorted(OPAQUE_ROUTES.keys() - opaque_paths - _CONDITIONAL_OPAQUE_ROUTES)
         ),
         *(f"_BROKER_PUBLIC_PATHS: {p!r}" for p in sorted(_BROKER_PUBLIC_PATHS - broker_paths)),
+        *(f"_POLICY_PUBLIC_PATHS: {p!r}" for p in sorted(_POLICY_PUBLIC_PATHS - policy_paths)),
     ]
     assert not stale, (
         "Stale public/auth declarations (no matching route):\n"

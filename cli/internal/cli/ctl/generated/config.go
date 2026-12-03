@@ -717,7 +717,7 @@ type ConfigSchemaJson struct {
 	Admin *AdminConfig `json:"admin,omitempty,omitzero" yaml:"admin,omitempty" mapstructure:"admin,omitempty"`
 
 	// Surfaces this process serves: any of ``registry``, ``admin``, ``control``,
-	// ``auth``, or ``broker`` alone (the broker cannot be combined with other
+	// ``auth``, or ``broker`` or ``policy`` alone (neither can be combined with other
 	// surfaces). Also decides which secrets production requires.
 	Apps []string `json:"apps,omitempty,omitzero" yaml:"apps,omitempty" mapstructure:"apps,omitempty"`
 
@@ -756,6 +756,9 @@ type ConfigSchemaJson struct {
 
 	// Observability corresponds to the JSON schema field "observability".
 	Observability *ObservabilityConfig `json:"observability,omitempty,omitzero" yaml:"observability,omitempty" mapstructure:"observability,omitempty"`
+
+	// Policy corresponds to the JSON schema field "policy".
+	Policy *PolicyConfig `json:"policy,omitempty,omitzero" yaml:"policy,omitempty" mapstructure:"policy,omitempty"`
 
 	// ReleaseCheck corresponds to the JSON schema field "release_check".
 	ReleaseCheck *ReleaseCheckConfig `json:"release_check,omitempty,omitzero" yaml:"release_check,omitempty" mapstructure:"release_check,omitempty"`
@@ -1331,6 +1334,36 @@ func (j *DatabasesConfig) UnmarshalJSON(value []byte) error {
 		return err
 	}
 	*j = DatabasesConfig(plain)
+	return nil
+}
+
+// A public key the broker pins to verify the policy decision point's decisions.
+type DecisionVerificationKeyConfig struct {
+	// Key id the decision's ``kid`` header must name (``[a-zA-Z0-9_-]+``).
+	Kid string `json:"kid" yaml:"kid" mapstructure:"kid"`
+
+	// PEM-encoded EC P-256 public key (SubjectPublicKeyInfo).
+	SpkiPem string `json:"spki_pem" yaml:"spki_pem" mapstructure:"spki_pem"`
+}
+
+// UnmarshalJSON implements json.Unmarshaler.
+func (j *DecisionVerificationKeyConfig) UnmarshalJSON(value []byte) error {
+	var raw map[string]interface{}
+	if err := json.Unmarshal(value, &raw); err != nil {
+		return err
+	}
+	if _, ok := raw["kid"]; raw != nil && !ok {
+		return fmt.Errorf("field kid in DecisionVerificationKeyConfig: required")
+	}
+	if _, ok := raw["spki_pem"]; raw != nil && !ok {
+		return fmt.Errorf("field spki_pem in DecisionVerificationKeyConfig: required")
+	}
+	type Plain DecisionVerificationKeyConfig
+	var plain Plain
+	if err := json.Unmarshal(value, &plain); err != nil {
+		return err
+	}
+	*j = DecisionVerificationKeyConfig(plain)
 	return nil
 }
 
@@ -2708,6 +2741,118 @@ func (j *PlatformClientConfig) UnmarshalJSON(value []byte) error {
 	return nil
 }
 
+// Policy decisions: in the broker's process, or a separate “policy“ service.
+//
+// Credential delivery never releases a credential without a signed decision
+// from the policy decision point (PDP). “in_process“ (the default) makes the
+// decision inside the broker with a key that exists only in that process, so
+// nothing here needs setting. “remote“ asks a “policy“ service (a process
+// run with “apps: [policy]“) over its internal API, so the broker needs no
+// access to the policy data and the policy service has none to credential
+// material.
+type PolicyConfig struct {
+	// ``aud`` the policy service stamps on decisions and the broker pins.
+	Audience string `json:"audience" yaml:"audience" mapstructure:"audience"`
+
+	// ES256 keys the ``policy`` service signs decisions with. The first entry signs;
+	// a broker in the same process or config also pins every entry's public half, so
+	// append the next key and later move it first to rotate. Required by the
+	// ``policy`` surface.
+	DecisionSigning []SigningKeyConfig `json:"decision_signing,omitempty,omitzero" yaml:"decision_signing,omitempty" mapstructure:"decision_signing,omitempty"`
+
+	// Public keys a broker pins to verify decisions, for a broker that must not hold
+	// the private signing keys. Keys are never fetched at runtime.
+	DecisionVerification []DecisionVerificationKeyConfig `json:"decision_verification,omitempty,omitzero" yaml:"decision_verification,omitempty" mapstructure:"decision_verification,omitempty"`
+
+	// Shared bearer token the broker presents to the ``policy`` service's internal
+	// API, and the service requires. Required by the ``policy`` surface and by a
+	// broker in ``remote`` mode.
+	InternalToken interface{} `json:"internal_token,omitempty,omitzero" yaml:"internal_token,omitempty" mapstructure:"internal_token,omitempty"`
+
+	// ``iss`` the policy service stamps on decisions and the broker pins.
+	Issuer string `json:"issuer" yaml:"issuer" mapstructure:"issuer"`
+
+	// Where the broker's policy decisions are made. ``in_process`` runs the policy
+	// decision point inside the broker, signing with a key generated at boot.
+	// ``remote`` asks the ``policy`` service at ``url``; a decision that cannot be
+	// obtained refuses the call (503 ``policy_unavailable``) and nothing is sent
+	// upstream.
+	Mode PolicyConfigMode `json:"mode" yaml:"mode" mapstructure:"mode"`
+
+	// Overall time (seconds) the broker waits for one decision from the ``policy``
+	// service, bounded further by the request's own deadline.
+	TimeoutS float64 `json:"timeout_s" yaml:"timeout_s" mapstructure:"timeout_s"`
+
+	// Base URL of the ``policy`` service's internal API (broker side, ``mode:
+	// remote``), e.g. ``http://policy:8080``.
+	Url string `json:"url,omitempty,omitzero" yaml:"url,omitempty" mapstructure:"url,omitempty"`
+}
+
+type PolicyConfigInternalToken_0 *string
+
+type PolicyConfigMode string
+
+const PolicyConfigModeInProcess PolicyConfigMode = "in_process"
+const PolicyConfigModeRemote PolicyConfigMode = "remote"
+
+var enumValues_PolicyConfigMode = []interface{}{
+	"in_process",
+	"remote",
+}
+
+// UnmarshalJSON implements json.Unmarshaler.
+func (j *PolicyConfigMode) UnmarshalJSON(value []byte) error {
+	var v string
+	if err := json.Unmarshal(value, &v); err != nil {
+		return err
+	}
+	var ok bool
+	for _, expected := range enumValues_PolicyConfigMode {
+		if reflect.DeepEqual(v, expected) {
+			ok = true
+			break
+		}
+	}
+	if !ok {
+		return fmt.Errorf("invalid value (expected one of %#v): %#v", enumValues_PolicyConfigMode, v)
+	}
+	*j = PolicyConfigMode(v)
+	return nil
+}
+
+// UnmarshalJSON implements json.Unmarshaler.
+func (j *PolicyConfig) UnmarshalJSON(value []byte) error {
+	var raw map[string]interface{}
+	if err := json.Unmarshal(value, &raw); err != nil {
+		return err
+	}
+	type Plain PolicyConfig
+	var plain Plain
+	if err := json.Unmarshal(value, &plain); err != nil {
+		return err
+	}
+	if v, ok := raw["audience"]; !ok || v == nil {
+		plain.Audience = "jentic-one:broker"
+	}
+	if v, ok := raw["issuer"]; !ok || v == nil {
+		plain.Issuer = "jentic-one:policy"
+	}
+	if v, ok := raw["mode"]; !ok || v == nil {
+		plain.Mode = "in_process"
+	}
+	if v, ok := raw["timeout_s"]; !ok || v == nil {
+		plain.TimeoutS = 2.0
+	}
+	if 0 >= plain.TimeoutS {
+		return fmt.Errorf("field %s: must be > %v", "timeout_s", 0)
+	}
+	if v, ok := raw["url"]; !ok || v == nil {
+		plain.Url = ""
+	}
+	*j = PolicyConfig(plain)
+	return nil
+}
+
 // Per-caller token-bucket rate limit.
 //
 // Keyed on the resolved “actor_id“ and enforced in a post-auth dependency
@@ -3896,6 +4041,8 @@ const VendorScopeConfigClassificationAdmin VendorScopeConfigClassification = "ad
 const VendorScopeConfigClassificationRead VendorScopeConfigClassification = "read"
 const VendorScopeConfigClassificationWrite VendorScopeConfigClassification = "write"
 
+type VendorAuthConfigIdentityProbe_0 = VendorIdentityProbeConfig
+
 var enumValues_VendorScopeConfigClassification = []interface{}{
 	"read",
 	"write",
@@ -4097,5 +4244,3 @@ func (j *WorkerConfig) UnmarshalJSON(value []byte) error {
 	*j = WorkerConfig(plain)
 	return nil
 }
-
-type VendorAuthConfigIdentityProbe_0 = VendorIdentityProbeConfig

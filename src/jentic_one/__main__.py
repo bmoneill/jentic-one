@@ -78,6 +78,10 @@ SURFACE_DB_DEPS: dict[str, set[str]] = {
     # agent-keyed control rows when a binding or an agent is purged.
     "auth": {"admin", "control"},
     "broker": {"admin", "control", "registry"},
+    # The remote policy decision point reads what the broker's in-process one
+    # does: bindings and actors (admin), credential metadata and rules (control),
+    # operation scopes (registry). Never credential material.
+    "policy": {"admin", "control", "registry"},
     # Every standalone surface in SURFACES_NEEDING_AUTH verifies callers locally
     # via the platform token verifier (install_platform_token_verifier), whose
     # ApiKeyResolver and PermissionService resolve API keys / permissions against
@@ -128,6 +132,9 @@ def _build_context(config: AppConfig, apps: list[str]) -> Context:
         allowed_dbs=_expand_allowed_dbs(apps, config),
         surfaces=frozenset(apps),
         refresh_providers_on_boot=not PROVIDER_REGISTRY_SURFACES.isdisjoint(apps),
+        # The policy service decides; it never reads credential material, so it
+        # never builds the encryption backend that opens it.
+        start_encryption="policy" not in apps,
     )
 
 
@@ -138,8 +145,9 @@ def _build_app(
     container: AppContainer | None = None,
 ) -> FastAPI:
     """Build the appropriate FastAPI application based on enabled surfaces."""
-    if "broker" in apps and len(apps) > 1:
-        raise RuntimeError("broker must run as the sole surface; do not bundle it with others")
+    for sole in ("broker", "policy"):
+        if sole in apps and len(apps) > 1:
+            raise RuntimeError(f"{sole} must run as the sole surface; do not bundle it with others")
     if container is None:
         container = build_default_container(ctx, apps=apps)
     if len(apps) == 1:

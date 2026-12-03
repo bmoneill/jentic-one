@@ -134,6 +134,7 @@ from jentic_one.broker.web.deps import (
     IdempotencyStoreDep,
     PolicyDecisionPointDep,
     RequireExecuteAccess,
+    get_credential_service,
     get_repeated_failure_counter,
 )
 from jentic_one.broker.web.errors import (
@@ -502,6 +503,7 @@ async def _resolve_credentials(
     allowed_credential_ids: list[str] | None = None,
     credential_id: str | None = None,
     body: bytes | None = None,
+    service: CredentialService | None = None,
 ) -> InjectedAuth:
     """Resolve + inject credentials via the shared ``CredentialService``.
 
@@ -512,9 +514,10 @@ async def _resolve_credentials(
     the injection boundary: only these ids may resolve, and an empty list
     resolves nothing. ``credential_id`` (``Jentic-Credential-Id``)
     disambiguates *within* that boundary — it can never select a credential
-    outside it.
+    outside it. ``service`` is the app's one credential service (its PDP and the
+    verifier pinning that PDP's keys); a caller without an app gets a default one.
     """
-    return await CredentialService(ctx).inject(
+    return await (service or CredentialService(ctx)).inject(
         api_vendor=ctx_req.api_vendor or "",
         api_name=ctx_req.api_name or "",
         api_version=ctx_req.api_version or "",
@@ -1019,6 +1022,7 @@ async def _execute_buffered(
             allowed_credential_ids=allowed_credential_ids,
             credential_id=request.headers.get("jentic-credential-id"),
             body=body,
+            service=get_credential_service(request),
         )
         set_current_cookie_scope(format_cookie_scope_key(identity.sub, injection.credential_id))
         ctx_req.upstream_url, forwarded = _apply_injection(
@@ -1101,6 +1105,7 @@ async def _handle_streaming(
             allowed_credential_ids=allowed_credential_ids,
             credential_id=request.headers.get("jentic-credential-id"),
             body=body,
+            service=get_credential_service(request),
         )
         set_current_cookie_scope(format_cookie_scope_key(identity.sub, injection.credential_id))
         ctx_req.upstream_url, forwarded = _apply_injection(

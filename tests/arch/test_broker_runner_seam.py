@@ -28,6 +28,9 @@ _ALLOWED_TRANSPORT_FILES = {
     # that resolves+validates+pins the host IP; infra adapter, no upstream call
     # of its own (it delegates to the inner transport).
     SRC_ROOT / "broker" / "adapters" / "egress.py",
+    # The remote policy decision point's client: it calls the operator's own
+    # ``policy`` service, never an upstream.
+    SRC_ROOT / "broker" / "adapters" / "remote_pdp.py",
     # Pre-existing OAuth token refresh transport (deliberately sanctioned).
     SRC_ROOT / "broker" / "services" / "credentials" / "refresh.py",
 }

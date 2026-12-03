@@ -15,6 +15,7 @@ from fastapi import APIRouter, FastAPI
 from opentelemetry.metrics import CallbackOptions, Observation
 
 from jentic_one.broker.adapters.http_client import HttpClientProvider
+from jentic_one.broker.adapters.remote_pdp import RemotePdp
 from jentic_one.broker.adapters.runners.circuit import CircuitBreakerRunner
 from jentic_one.broker.adapters.runners.http import HttpRunner
 from jentic_one.broker.adapters.runners.registry import RunnerRegistry
@@ -200,7 +201,11 @@ def create_app(ctx: Context, container: AppContainer | None = None) -> FastAPI:
             if injected_broker_factory is not None
             else PipelineExecutor(registry)
         )
-        app.state.broker_credential_injector = CredentialService(ctx)
+        # The same service the sync router injects through (one PDP, one
+        # verifier pinning its keys); built by ``install_broker_auth``.
+        app.state.broker_credential_injector = getattr(
+            app.state, "broker_credential_service", None
+        ) or CredentialService(ctx)
         # Queued executions are re-authorized when the worker runs them (actor
         # still active and holding the execute scope, binding still present,
         # rules still allow) with the sync route's policy — injection never
@@ -221,6 +226,9 @@ def create_app(ctx: Context, container: AppContainer | None = None) -> FastAPI:
             # backend is the process's and closes with the Context.
             await registry.aclose()
             await provider.aclose()
+            pdp = getattr(app.state, "broker_pdp", None)
+            if isinstance(pdp, RemotePdp):
+                await pdp.aclose()
 
     app = create_surface_app(
         ctx,

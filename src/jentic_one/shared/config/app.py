@@ -34,6 +34,7 @@ from jentic_one.shared.config.platform import (
     ServerConfig,
     TelemetryConfig,
 )
+from jentic_one.shared.config.policy import PolicyConfig
 from jentic_one.shared.config.registry import CatalogConfig, IngestConfig, SearchConfig
 from jentic_one.shared.config.runtime import RuntimeConfig, ServicesConfig, WorkerConfig
 from jentic_one.shared.state.factory import StateBackendConfig
@@ -61,6 +62,7 @@ class AppConfig(BaseModel):
     admin: AdminConfig = Field(default_factory=AdminConfig)
     auth: AuthConfig = Field(default_factory=AuthConfig)
     broker: BrokerConfig = Field(default_factory=BrokerConfig)
+    policy: PolicyConfig = Field(default_factory=PolicyConfig)
     control: ControlSurfaceConfig = Field(default_factory=ControlSurfaceConfig)
     ingest: IngestConfig = Field(default_factory=IngestConfig)
     catalog: CatalogConfig = Field(default_factory=CatalogConfig)
@@ -77,8 +79,8 @@ class AppConfig(BaseModel):
         default_factory=lambda: ["registry", "admin", "control", "auth"],
         description=(
             "Surfaces this process serves: any of ``registry``, ``admin``, "
-            "``control``, ``auth``, or ``broker`` alone (the broker cannot be "
-            "combined with other surfaces). Also decides which secrets "
+            "``control``, ``auth``, or ``broker`` or ``policy`` alone (neither can "
+            "be combined with other surfaces). Also decides which secrets "
             "production requires."
         ),
     )
@@ -186,6 +188,34 @@ class AppConfig(BaseModel):
                     "secrets or configure broker.jwt_verification.trusted_issuers"
                 ),
             )
+        return self
+
+    @model_validator(mode="after")
+    def _require_policy_trust_material(self) -> AppConfig:
+        """The ``policy`` surface and a remote-mode broker each need their half of the setup."""
+        policy = self.policy
+        has_token = (
+            policy.internal_token is not None and policy.internal_token.get_secret_value().strip()
+        )
+        if "policy" in self.apps:
+            if "broker" in self.apps or len(self.apps) > 1:
+                raise ValueError("policy must run as the sole surface; do not bundle it")
+            if not has_token:
+                raise ValueError("policy.internal_token is required by the policy surface")
+            if not policy.decision_signing:
+                raise ValueError(
+                    "policy.decision_signing needs at least one key for the policy surface"
+                )
+        if "broker" in self.apps and policy.mode == "remote":
+            if not policy.url.strip():
+                raise ValueError("policy.url is required when policy.mode is remote")
+            if not has_token:
+                raise ValueError("policy.internal_token is required when policy.mode is remote")
+            if not (policy.decision_signing or policy.decision_verification):
+                raise ValueError(
+                    "policy.decision_verification (or policy.decision_signing) must pin at "
+                    "least one decision key when policy.mode is remote"
+                )
         return self
 
     def extension(self, name: str) -> BaseModel | None:

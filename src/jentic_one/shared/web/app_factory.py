@@ -104,7 +104,13 @@ SURFACE_MODULES = {
     "control": "jentic_one.control.web.app",
     "broker": "jentic_one.broker.web.app",
     "auth": "jentic_one.auth.web.app",
+    "policy": "jentic_one.policy.web.app",
 }
+
+#: The surfaces that run apart from the control-plane app: they verify their
+#: callers themselves (the broker's data-plane validator, the policy service's
+#: internal token), serve no control-plane identity routes, and never combine.
+DATA_PLANE_SURFACES: frozenset[str] = frozenset({"broker", "policy"})
 
 #: Every surface that rides the control-plane (non-broker) app. A split
 #: deployment serves these from separate processes, but together they are the
@@ -658,7 +664,7 @@ def create_surface_app(
     # The broker verifies callers with its own data-plane validator; every other
     # surface needs the admin DB for the platform verifier, so a misconfigured
     # context fails here rather than 500ing every authenticated request.
-    if "broker" not in enabled_apps:
+    if not enabled_apps & DATA_PLANE_SURFACES:
         _require_admin_db(ctx, f"control-plane surface {sorted(enabled_apps)}")
 
     @asynccontextmanager
@@ -731,7 +737,9 @@ def create_surface_app(
 
     # ``server.public_base_url`` names the control/auth surfaces' origin; a
     # standalone broker runs on its own, so it keeps the same-origin server.
-    public_base_url = "" if "broker" in enabled_apps else ctx.config.server.public_base_url
+    public_base_url = (
+        "" if enabled_apps & DATA_PLANE_SURFACES else ctx.config.server.public_base_url
+    )
     meta = fastapi_metadata_kwargs(public_base_url)
     meta["title"] = title
     app = FastAPI(lifespan=lifespan, **meta)
@@ -801,7 +809,7 @@ def create_surface_app(
     # container extensions, and no surface hook writes it afterwards, so an
     # injected installer can replace it. The broker installs its own data-plane
     # validator (broker.core.setup).
-    if "broker" not in enabled_apps:
+    if not enabled_apps & DATA_PLANE_SURFACES:
         install_platform_token_verifier(app, ctx)
     _include_extra_routers(app, container.extra_routers)
     for installer in container.extra_installers:

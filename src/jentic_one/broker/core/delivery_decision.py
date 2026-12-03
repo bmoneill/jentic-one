@@ -51,10 +51,13 @@ from typing import Any
 
 import jwt
 
+from jentic_one.shared.config import PolicyConfig
 from jentic_one.shared.crypto.signing import (
     ES256PrivateKey,
     ES256PublicKey,
     generate_es256_private_key,
+    load_es256_private_key,
+    load_es256_public_key,
 )
 from jentic_one.shared.schemas import APIReference
 
@@ -341,3 +344,31 @@ def in_process_decision_keys() -> tuple[DecisionSigner, DecisionVerifier]:
     signer = DecisionSigner(private_key, kid=kid, issuer=IN_PROCESS_ISSUER)
     verifier = DecisionVerifier({kid: private_key.public_key()}, issuer=IN_PROCESS_ISSUER)
     return signer, verifier
+
+
+def configured_decision_signer(policy: PolicyConfig) -> DecisionSigner:
+    """The signer for the ``policy`` service: its first ``decision_signing`` key signs."""
+    if not policy.decision_signing:
+        raise ValueError("policy.decision_signing needs at least one key to sign decisions")
+    active = policy.decision_signing[0]
+    return DecisionSigner(
+        load_es256_private_key(active),
+        kid=active.kid,
+        issuer=policy.issuer,
+        audience=policy.audience,
+    )
+
+
+def configured_decision_verifier(policy: PolicyConfig) -> DecisionVerifier:
+    """A verifier pinning the configured decision keys, and nothing fetched at runtime.
+
+    Pins the public half of every ``decision_signing`` key (present when the
+    broker shares the policy service's config) and every ``decision_verification``
+    key, under the configured issuer and audience.
+    """
+    keys: dict[str, ES256PublicKey] = {
+        key.kid: load_es256_private_key(key).public_key() for key in policy.decision_signing
+    }
+    for pinned in policy.decision_verification:
+        keys[pinned.kid] = load_es256_public_key(pinned.spki_pem, kid=pinned.kid)
+    return DecisionVerifier(keys, issuer=policy.issuer, audience=policy.audience)

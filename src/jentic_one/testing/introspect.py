@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import atexit
 import inspect
+import secrets
 import shutil
 import tempfile
 import weakref
@@ -27,6 +28,7 @@ from typing import Any, Final, Literal
 
 from fastapi import FastAPI
 from fastapi.routing import APIRoute, _IncludedRouter
+from pydantic import SecretStr
 
 from jentic_one.admin.scoping.filters import scoped_model_specs as admin_scoped_model_specs
 from jentic_one.broker.web import deps as broker_deps
@@ -43,13 +45,15 @@ from jentic_one.control.scoping.filters import (
 )
 from jentic_one.mcp.spec import SERVED_TOOLS
 from jentic_one.mcp.tools import HANDLERS as MCP_HANDLERS
+from jentic_one.policy.web.auth import require_internal_token
 from jentic_one.registry.scoping.filters import scoped_model_specs as registry_scoped_model_specs
 from jentic_one.shared.auth.permission_catalog import (
     BROKER_EXECUTE_PERMISSION,
     MCP_TOOL_SCOPES,
 )
-from jentic_one.shared.config import AppConfig, load_config
+from jentic_one.shared.config import AppConfig, PolicyConfig, SigningKeyConfig, load_config
 from jentic_one.shared.context import Context
+from jentic_one.shared.crypto.signing import generate_es256_pem
 from jentic_one.shared.models.actors import ActorType
 from jentic_one.shared.web import static as static_module
 from jentic_one.shared.web.endpoint_permissions import (
@@ -245,6 +249,21 @@ def build_app(
     app_list = list(apps)
     if list(resolved_config.apps) != app_list:
         resolved_config = resolved_config.model_copy(update={"apps": app_list})
+    if "policy" in app_list and not resolved_config.policy.decision_signing:
+        # The policy surface will not build without a token and a signing key;
+        # a throwaway pair lets its routes be introspected.
+        resolved_config = resolved_config.model_copy(
+            update={
+                "policy": PolicyConfig(
+                    internal_token=SecretStr(secrets.token_urlsafe(16)),
+                    decision_signing=[
+                        SigningKeyConfig(
+                            kid="introspect", private_key_pem=SecretStr(generate_es256_pem())
+                        )
+                    ],
+                )
+            }
+        )
     ctx = composition_build_context(resolved_config, app_list)
     if not spa_stub:
         return _attach_context_cleanup(composition_build_app(ctx, app_list), ctx)
@@ -290,6 +309,8 @@ def _auth_via(calls: Sequence[Any], key: tuple[str, str]) -> str | None:
         return "get_current_identity"
     if any(call is dep for call in calls for dep in _BROKER_AUTH_DEPENDENCIES):
         return "broker identity dependency"
+    if any(call is require_internal_token for call in calls):
+        return "internal token"
     if key in NON_IDENTITY_AUTH:
         return "NON_IDENTITY_AUTH"
     return None

@@ -188,10 +188,48 @@ Nothing is loaded or sent, and the broker logs which check failed. Each
 `credential.accessed` event carries the `decision_jti` of the decision that
 released the credential.
 
-Today the decision point runs in the broker process with a key generated per
-request handler, so there is nothing to configure. Running it as a separate
-service, so that a compromised decision point holds no credential keys, is
-planned.
+By default the decision point runs in the broker process, signing with a key
+generated at boot, so there is nothing to configure.
+
+It can instead run as its own service (`policy.mode: remote`). That process,
+started with `JENTIC__APPS=policy`, serves only an internal decision API. It
+reads bindings, rules and credential metadata and signs decisions, but it never
+builds the encryption backend, so it cannot decrypt a credential. The broker
+asks it over HTTP for each decision and pins the service's public signing key
+from configuration; the key is never fetched at run time.
+
+```yaml
+# policy service
+apps: [policy]
+policy:
+  internal_token: <random secret shared with the broker>
+  decision_signing:
+    - kid: policy-2026-12
+      private_key_pem: <EC P-256 private key>
+
+# broker
+apps: [broker]
+policy:
+  mode: remote
+  url: http://policy:8080
+  internal_token: <the same secret>
+  decision_verification:
+    - kid: policy-2026-12
+      spki_pem: <the matching public key>
+```
+
+The broker fails closed. If the service cannot be reached, answers with
+anything but a decision, or signs with a key the broker does not pin, the call
+is refused with `503 policy_unavailable` (or `delivery_decision_rejected`),
+nothing is sent upstream and no credential is read. Keep the service reachable
+only from the broker: the internal token is a second factor beside network
+isolation, not a substitute for it.
+
+Limits of this first remote release: the broker still validates the agent's
+token itself and tells the service who the caller is, and it still reads the
+databases a decision uses for held and queued calls, so a compromised broker is
+not yet cut off from the policy data. Per-surface database roles, moving token
+validation into the service, mutual TLS and split key custody follow.
 
 ### Feeding the encryption key with `material_file` — two worked patterns
 
