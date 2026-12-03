@@ -509,9 +509,8 @@ async def _route(
             "POST",
             ctx,
             _AGENT,
-            MagicMock(),
-            MagicMock(),
-            MagicMock(),
+            MagicMock(),  # pdp
+            MagicMock(),  # runner
             None,
         )
     return exc_info.value

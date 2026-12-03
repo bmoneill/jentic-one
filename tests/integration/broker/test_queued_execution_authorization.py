@@ -41,6 +41,7 @@ from jentic_one.broker.core.setup import build_queued_execution_authorizer
 from jentic_one.broker.repos import AgentRuleEvaluator, CredentialBindingResolver
 from jentic_one.broker.repos.actor_status import ActorStatusResolver
 from jentic_one.broker.services.policy import authorization
+from jentic_one.broker.services.policy.pdp import InProcessPdp
 from jentic_one.control.core.schema.agent_permission_rules import AgentPermissionRule
 from jentic_one.control.core.schema.credentials import Credential
 from jentic_one.control.core.schema.customer_api_keys import CustomerAPIKey
@@ -556,8 +557,11 @@ async def test_sync_route_denial_event_carries_the_traceparent_trace_id(
             "GET",
             ctx,
             Identity(sub=agent_id, actor_type=ActorType.AGENT, permissions=[]),
-            CredentialBindingResolver(ctx.admin_db, ctx.control_db),
-            AgentRuleEvaluator(ctx.control_db, cache_ttl_seconds=0),
+            InProcessPdp.with_policy(
+                ctx,
+                credential_deriver=CredentialBindingResolver(ctx.admin_db, ctx.control_db),
+                agent_rule_evaluator=AgentRuleEvaluator(ctx.control_db, cache_ttl_seconds=0),
+            ),
             MagicMock(),  # runner — never reached: authorization denies first
             None,  # idempotency
         )

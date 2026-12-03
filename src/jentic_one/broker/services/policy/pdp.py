@@ -14,15 +14,27 @@ on where the decision was made.
 from __future__ import annotations
 
 import math
-from collections.abc import Collection
+from collections.abc import Collection, Mapping
 from dataclasses import dataclass
 from typing import Protocol, runtime_checkable
 
-from jentic_one.broker.core.delivery_decision import DecisionSigner, RequestDigest
+from jentic_one.broker.core.delivery_decision import (
+    DecisionSigner,
+    RequestDigest,
+    in_process_decision_keys,
+)
 from jentic_one.broker.core.errors import CredentialBindingExpiredError
 from jentic_one.broker.services.credentials.errors import CredentialNotProvisionedError
+from jentic_one.broker.services.policy.authorization import (
+    ExecutionAuthorization,
+    authorize_execution,
+)
 from jentic_one.broker.services.policy.binding_use import BindingUseSpender, uses_exhausted_denial
 from jentic_one.shared.auth.identity import Identity
+from jentic_one.shared.broker.protocols import (
+    AgentRuleEvaluatorProtocol,
+    CredentialDeriverProtocol,
+)
 from jentic_one.shared.context import Context
 from jentic_one.shared.deadline import remaining_budget
 from jentic_one.shared.schemas import APIReference
@@ -91,8 +103,45 @@ class RenewalHold:
 
 
 @runtime_checkable
-class PolicyDecisionPoint(Protocol):
-    """Decides whether credential delivery may go ahead for one call."""
+class DeliveryAuthorizer(Protocol):
+    """What credential delivery asks: may this selected credential be released for this call?"""
+
+    async def authorize_delivery(self, request: DeliveryRequest) -> DeliveryDecision | RenewalHold:
+        """Approve delivering ``request.credential_id`` for this call, or say why not."""
+        ...
+
+
+@runtime_checkable
+class PolicyDecisionPoint(DeliveryAuthorizer, Protocol):
+    """Decides what a caller may do, and whether credential delivery may go ahead."""
+
+    async def authorize_execution(
+        self,
+        *,
+        identity: Identity,
+        api: APIReference,
+        operation_id: str | None,
+        method: str,
+        path: str,
+        instance: str,
+        credential_name: str | None = None,
+        credential_id: str | None = None,
+        request_server_variables: Mapping[str, str] | None = None,
+        server_variables_unresolved: bool = False,
+        upstream_url: str | None = None,
+        trace_id: str | None = None,
+        operation_path: str | None = None,
+        spec_operation_id: str | None = None,
+    ) -> ExecutionAuthorization:
+        """Authorize one execution: derive the caller's bindings, select a credential, apply rules.
+
+        Reads metadata only and raises the broker denial taxonomy
+        (403 / 409 / 424) when the call is not allowed; see
+        :func:`~jentic_one.broker.services.policy.authorization.authorize_execution`.
+        The verdict names the credential selected and the boundary (the
+        credentials the caller is bound to) delivery must stay inside.
+        """
+        ...
 
     async def authorize_delivery(self, request: DeliveryRequest) -> DeliveryDecision | RenewalHold:
         """Approve delivering ``request.credential_id`` for this call, or say why not.
@@ -115,9 +164,77 @@ class InProcessPdp:
     It signs with *signer*, whose key delivery's verifier pins.
     """
 
-    def __init__(self, ctx: Context, signer: DecisionSigner) -> None:
+    def __init__(
+        self,
+        ctx: Context,
+        signer: DecisionSigner,
+        *,
+        credential_deriver: CredentialDeriverProtocol | None = None,
+        agent_rule_evaluator: AgentRuleEvaluatorProtocol | None = None,
+    ) -> None:
         self._ctx = ctx
         self._signer = signer
+        # Only needed to authorize executions; a PDP built to release
+        # credentials alone (delivery's default) has neither.
+        self._deriver = credential_deriver
+        self._rules = agent_rule_evaluator
+
+    @classmethod
+    def with_policy(
+        cls,
+        ctx: Context,
+        *,
+        credential_deriver: CredentialDeriverProtocol,
+        agent_rule_evaluator: AgentRuleEvaluatorProtocol,
+    ) -> InProcessPdp:
+        """A PDP that authorizes executions as well, signing with a key of its own."""
+        signer, _ = in_process_decision_keys()
+        return cls(
+            ctx,
+            signer,
+            credential_deriver=credential_deriver,
+            agent_rule_evaluator=agent_rule_evaluator,
+        )
+
+    async def authorize_execution(
+        self,
+        *,
+        identity: Identity,
+        api: APIReference,
+        operation_id: str | None,
+        method: str,
+        path: str,
+        instance: str,
+        credential_name: str | None = None,
+        credential_id: str | None = None,
+        request_server_variables: Mapping[str, str] | None = None,
+        server_variables_unresolved: bool = False,
+        upstream_url: str | None = None,
+        trace_id: str | None = None,
+        operation_path: str | None = None,
+        spec_operation_id: str | None = None,
+    ) -> ExecutionAuthorization:
+        if self._deriver is None or self._rules is None:
+            raise RuntimeError("this PDP was built without a credential deriver and rule evaluator")
+        return await authorize_execution(
+            ctx=self._ctx,
+            identity=identity,
+            api=api,
+            operation_id=operation_id,
+            method=method,
+            path=path,
+            instance=instance,
+            credential_deriver=self._deriver,
+            agent_rule_evaluator=self._rules,
+            credential_name=credential_name,
+            credential_id=credential_id,
+            request_server_variables=request_server_variables,
+            server_variables_unresolved=server_variables_unresolved,
+            upstream_url=upstream_url,
+            trace_id=trace_id,
+            operation_path=operation_path,
+            spec_operation_id=spec_operation_id,
+        )
 
     async def authorize_delivery(self, request: DeliveryRequest) -> DeliveryDecision | RenewalHold:
         allowed = request.allowed_credential_ids

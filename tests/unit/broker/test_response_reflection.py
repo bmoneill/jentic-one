@@ -20,6 +20,7 @@ from jentic_one.broker.core.proxy_headers import passthrough_response_header_ite
 from jentic_one.broker.core.schemas import ExecuteRequestContext
 from jentic_one.broker.services.credentials.resolver import ResolvedCredential
 from jentic_one.broker.services.idempotency import IdempotencyState, SharedStateIdempotencyStore
+from jentic_one.broker.services.policy import holds as holds_mod
 from jentic_one.broker.services.policy.authorization import ExecutionAuthorization
 from jentic_one.broker.web.routers import execute as execute_mod
 from jentic_one.broker.web.routers.execute import _assemble_response, _handle_hold
@@ -435,7 +436,6 @@ async def test_idempotent_replay_record_has_no_secret(
         return outcome
 
     monkeypatch.setattr(execute_mod, "validate_upstream_url_async", _validate)
-    monkeypatch.setattr(execute_mod, "authorize_execution", _authorize)
     monkeypatch.setattr(execute_mod, "_resolve_credentials", _resolve)
     monkeypatch.setattr(execute_mod, "run_execution", _run_execution)
 
@@ -474,8 +474,7 @@ async def test_idempotent_replay_record_has_no_secret(
             "GET",
             ctx,
             identity,
-            SimpleNamespace(),
-            SimpleNamespace(),
+            SimpleNamespace(authorize_execution=_authorize),
             SimpleNamespace(),
             store,
         )
@@ -531,7 +530,7 @@ async def test_broker_held_response_omits_upstream_status_marker(
             joined=True,
         )
 
-    monkeypatch.setattr(execute_mod, "file_hold", fake_file_hold)
+    monkeypatch.setattr(holds_mod, "file_hold", fake_file_hold)
     ctx = SimpleNamespace(
         encryption_enabled=True,
         encryption=SimpleNamespace(encrypt=_fake_encrypt),

@@ -44,6 +44,7 @@ from jentic_one.broker.repos import (
     CredentialBindingResolver,
 )
 from jentic_one.broker.repos.actor_status import ActorStatusResolver
+from jentic_one.broker.services.policy.pdp import InProcessPdp
 from jentic_one.broker.web.errors import install_broker_error_handlers
 from jentic_one.broker.web.routers.execute import _handle
 from jentic_one.control.core.schema.agent_permission_rules import AgentPermissionRule
@@ -317,7 +318,15 @@ async def _broker_client(ctx: Context) -> AsyncIterator[httpx.AsyncClient]:
         @app.api_route("/{upstream_url:path}", methods=["GET", "POST", "PUT", "DELETE", "PATCH"])
         async def proxy(upstream_url: str, request: Request) -> Response:
             return await _handle(
-                request, request.method, ctx, identity, deriver, evaluator, runner, None
+                request,
+                request.method,
+                ctx,
+                identity,
+                InProcessPdp.with_policy(
+                    ctx, credential_deriver=deriver, agent_rule_evaluator=evaluator
+                ),
+                runner,
+                None,
             )
 
         transport = httpx.ASGITransport(app=app, raise_app_exceptions=False)

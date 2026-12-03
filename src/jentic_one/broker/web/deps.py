@@ -24,6 +24,7 @@ from jentic_one.broker.core.server_timing import ServerTimingStage, stage_end, s
 from jentic_one.broker.services.auth import CompositeTokenValidator
 from jentic_one.broker.services.idempotency import SharedStateIdempotencyStore
 from jentic_one.broker.services.jobs import BrokerJobService
+from jentic_one.broker.services.policy.pdp import PolicyDecisionPoint
 from jentic_one.shared.auth.api_key_resolver import (
     RETIRED_SERVICE_ACCOUNT_KEY_DETAIL,
     is_retired_service_account_key,
@@ -31,10 +32,6 @@ from jentic_one.shared.auth.api_key_resolver import (
 from jentic_one.shared.auth.errors import TokenValidationError
 from jentic_one.shared.auth.identity import Identity
 from jentic_one.shared.auth.permission_catalog import BROKER_EXECUTE_PERMISSION
-from jentic_one.shared.broker.protocols import (
-    AgentRuleEvaluatorProtocol,
-    CredentialDeriverProtocol,
-)
 from jentic_one.shared.context import Context
 from jentic_one.shared.events import emit_event
 from jentic_one.shared.events.mcp_session import SESSION_ID_HEADER, schedule_mcp_session_emit
@@ -195,16 +192,10 @@ async def require_execute_permission(request: Request) -> Identity:
     return resolved
 
 
-def get_credential_deriver(request: Request) -> CredentialDeriverProtocol:
-    """Provide the direct-binding credential deriver (theme-5 Phase 2)."""
-    deriver: CredentialDeriverProtocol = request.app.state.broker_credential_deriver
-    return deriver
-
-
-def get_agent_rule_evaluator(request: Request) -> AgentRuleEvaluatorProtocol:
-    """Provide the direct-binding rule evaluator (theme-5 Phase 2)."""
-    evaluator: AgentRuleEvaluatorProtocol = request.app.state.broker_agent_rule_evaluator
-    return evaluator
+def get_policy_decision_point(request: Request) -> PolicyDecisionPoint:
+    """Provide the policy decision point the execute route asks (what a caller may do)."""
+    pdp: PolicyDecisionPoint = request.app.state.broker_pdp
+    return pdp
 
 
 async def require_execute_within_rate_limit(request: Request) -> Identity:
@@ -285,7 +276,6 @@ RequireBrokerIdentity = Annotated[Identity, Depends(require_broker_identity)]
 RequireJobAccess = Annotated[Identity, Depends(require_execute_permission)]
 RequireExecuteAccess = Annotated[Identity, Depends(require_execute_within_rate_limit)]
 BrokerJobServiceDep = Annotated[BrokerJobService, Depends(get_broker_job_service)]
-CredentialDeriver = Annotated[CredentialDeriverProtocol, Depends(get_credential_deriver)]
-AgentRuleEvaluatorDep = Annotated[AgentRuleEvaluatorProtocol, Depends(get_agent_rule_evaluator)]
+PolicyDecisionPointDep = Annotated[PolicyDecisionPoint, Depends(get_policy_decision_point)]
 HttpRunnerDep = Annotated[UpstreamRunner, Depends(get_http_runner)]
 IdempotencyStoreDep = Annotated[SharedStateIdempotencyStore | None, Depends(get_idempotency_store)]

@@ -70,8 +70,7 @@ def _broker(exc: DiscoveryError) -> TestClient:
             request.method,
             ctx,
             Identity(sub="agnt_test", permissions=[]),
-            MagicMock(),  # credential_deriver
-            MagicMock(),  # agent_rule_evaluator
+            MagicMock(),  # pdp
             MagicMock(),  # runner
             None,  # idempotency
         )

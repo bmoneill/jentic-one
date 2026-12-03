@@ -15,6 +15,7 @@ from fastapi.testclient import TestClient
 from starlette.datastructures import Headers
 
 import jentic_one.broker.services.execution.service as exec_service_mod
+import jentic_one.broker.services.policy.holds as holds_mod
 import jentic_one.broker.web.routers.execute as execute_mod
 from jentic_one.broker.adapters.runners.http import HttpRunner
 from jentic_one.broker.core.headers import JenticHeader
@@ -232,9 +233,8 @@ def _build_route_harness(
         return httpx.Response(200, json={"ok": True})
 
     monkeypatch.setattr(execute_mod, "validate_upstream_url_async", _validate)
-    monkeypatch.setattr(execute_mod, "authorize_execution", _authorize)
     monkeypatch.setattr(execute_mod, "_resolve_credentials", _resolve_credentials)
-    monkeypatch.setattr(execute_mod, "file_hold", _file_hold)
+    monkeypatch.setattr(holds_mod, "file_hold", _file_hold)
     monkeypatch.setattr(execute_mod, "enqueue_job", _enqueue_job)
     monkeypatch.setattr(exec_service_mod, "record_execution", AsyncMock(return_value="exec_1"))
     monkeypatch.setattr(exec_service_mod, "emit_event", AsyncMock(return_value="evt_1"))
@@ -281,8 +281,7 @@ def _build_route_harness(
             request.method,
             ctx,  # type: ignore[arg-type]
             identity,
-            SimpleNamespace(),
-            SimpleNamespace(),
+            SimpleNamespace(authorize_execution=_authorize),
             runner,
             None,
         )

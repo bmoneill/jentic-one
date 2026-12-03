@@ -159,8 +159,7 @@ def _proxy_client(*, use_runner_registry: bool) -> tuple[TestClient, list[str]]:
                 request.method,
                 ctx,
                 Identity(sub="agnt_test", permissions=[]),
-                MagicMock(),
-                MagicMock(),
+                MagicMock(),  # pdp
                 runner,
                 None,
             )
@@ -173,8 +172,7 @@ def _proxy_client(*, use_runner_registry: bool) -> tuple[TestClient, list[str]]:
                 request.method,
                 ctx,
                 Identity(sub="agnt_test", permissions=[]),
-                MagicMock(),
-                MagicMock(),
+                MagicMock(),  # pdp
                 _NoopRunner(),
                 None,
             )

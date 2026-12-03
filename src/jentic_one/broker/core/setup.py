@@ -21,6 +21,7 @@ from jentic_one.broker.services.auth import (
     JwtVerifier,
     TokenVerifier,
 )
+from jentic_one.broker.services.policy.pdp import InProcessPdp
 from jentic_one.broker.services.policy.queued_authorization import (
     QueuedExecutionAuthorizer,
 )
@@ -154,6 +155,11 @@ def install_broker_auth(app: FastAPI, ctx: Context) -> None:
         )
         credential_deriver = caching_deriver
     app.state.broker_credential_deriver = credential_deriver
+    # The policy decision point the execute route asks, in this process; it
+    # shares the deriver and rule evaluator (and so their cache invalidation).
+    app.state.broker_pdp = InProcessPdp.with_policy(
+        ctx, credential_deriver=credential_deriver, agent_rule_evaluator=rule_evaluator
+    )
 
     invalidator = BrokerCacheInvalidator(
         opaque=opaque,

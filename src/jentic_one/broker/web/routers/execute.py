@@ -21,7 +21,7 @@ import json
 from collections.abc import Awaitable, Callable, Sequence
 from datetime import UTC, datetime
 from typing import Any
-from urllib.parse import urlparse, urlsplit
+from urllib.parse import urlsplit
 
 import structlog
 from fastapi import APIRouter, Depends, Request, Response
@@ -36,7 +36,6 @@ from jentic_one.broker.adapters.runners.base import (
     UpstreamRunner,
 )
 from jentic_one.broker.core.directives import (
-    approval_pending_limit_directive,
     held_execution_directive,
     insecure_upstream_scheme_directive,
     request_override_not_allowed_directive,
@@ -49,7 +48,6 @@ from jentic_one.broker.core.encryption_errors import (
 )
 from jentic_one.broker.core.errors import (
     ApprovalHoldUnavailableError,
-    ApprovalPendingLimitError,
     AsyncCookieEncryptionUnavailableError,
     BrokerError,
     CredentialBindingExpiredError,
@@ -127,16 +125,14 @@ from jentic_one.broker.services.idempotency import (
     SharedStateIdempotencyStore,
     StoredResponse,
 )
-from jentic_one.broker.services.policy.authorization import (
-    ExecutionAuthorization,
-    authorize_execution,
-)
+from jentic_one.broker.services.policy.authorization import ExecutionAuthorization
 from jentic_one.broker.services.policy.handle import CredentialHandle
+from jentic_one.broker.services.policy.holds import HoldRequest, file_held_call, renewal_is_holdable
+from jentic_one.broker.services.policy.pdp import PolicyDecisionPoint
 from jentic_one.broker.web.deps import (
-    AgentRuleEvaluatorDep,
-    CredentialDeriver,
     HttpRunnerDep,
     IdempotencyStoreDep,
+    PolicyDecisionPointDep,
     RequireExecuteAccess,
     get_repeated_failure_counter,
 )
@@ -151,8 +147,6 @@ from jentic_one.broker.web.streaming import StreamingOutcome
 from jentic_one.shared.auth.identity import Identity
 from jentic_one.shared.broker.broker import Broker
 from jentic_one.shared.broker.protocols import (
-    AgentRuleEvaluatorProtocol,
-    CredentialDeriverProtocol,
     RegistryResolverProtocol,
     ResolveResult,
     RuleVerdict,
@@ -175,10 +169,7 @@ from jentic_one.shared.deadline import (
 )
 from jentic_one.shared.discovery.errors import DiscoveryError, OperationNotFoundError
 from jentic_one.shared.events import (
-    emit_event_best_effort,
     mint_trace_id,
-    summary_label,
-    summary_text,
     valid_trace_id_or_none,
 )
 from jentic_one.shared.http.injection import (
@@ -196,18 +187,10 @@ from jentic_one.shared.jobs.hold import (
     HELD_AGENT_DIRECTIVE,
     HELD_EXPLAINED_AGENT_DIRECTIVE,
     INBOUND_COOKIE_PAYLOAD_KEY,
-    PendingApprovalLimitError,
-    RenewalDeniedError,
-    RenewalPendingError,
-    file_hold,
     review_page_path,
 )
-from jentic_one.shared.jobs.hold import agent_name as held_agent_name
 from jentic_one.shared.jobs.protocols import InjectedAuth
 from jentic_one.shared.metrics import get_meter
-from jentic_one.shared.models.actors import ActorType
-from jentic_one.shared.models.events import EventSeverity, EventType
-from jentic_one.shared.models.held_executions import HeldExecutionKind
 from jentic_one.shared.models.jobs import JobKind
 from jentic_one.shared.permissions.evaluation import rule_request_path
 from jentic_one.shared.tracing import (
@@ -659,8 +642,7 @@ async def _handle(
     method: str,
     ctx: Context,
     identity: Identity,
-    credential_deriver: CredentialDeriverProtocol,
-    agent_rule_evaluator: AgentRuleEvaluatorProtocol,
+    pdp: PolicyDecisionPoint,
     runner: UpstreamRunner,
     idempotency: SharedStateIdempotencyStore | None,
 ) -> Response:
@@ -678,8 +660,7 @@ async def _handle(
                 method,
                 ctx,
                 identity,
-                credential_deriver,
-                agent_rule_evaluator,
+                pdp,
                 runner,
                 idempotency,
             )
@@ -694,8 +675,7 @@ async def _handle_within_deadline(
     method: str,
     ctx: Context,
     identity: Identity,
-    credential_deriver: CredentialDeriverProtocol,
-    agent_rule_evaluator: AgentRuleEvaluatorProtocol,
+    pdp: PolicyDecisionPoint,
     runner: UpstreamRunner,
     idempotency: SharedStateIdempotencyStore | None,
 ) -> Response:
@@ -797,8 +777,7 @@ async def _handle_within_deadline(
     # toolkit-derivation path was deleted in Phase 6b.
     with stage(ServerTimingStage.RULES):
         try:
-            authorization = await authorize_execution(
-                ctx=ctx,
+            authorization = await pdp.authorize_execution(
                 identity=identity,
                 api=resolved.api,
                 operation_id=resolved.operation.id,
@@ -810,8 +789,6 @@ async def _handle_within_deadline(
                 ),
                 upstream_url=upstream_url,
                 instance=request.url.path,
-                credential_deriver=credential_deriver,
-                agent_rule_evaluator=agent_rule_evaluator,
                 credential_name=request.headers.get("jentic-credential-name"),
                 credential_id=request.headers.get("jentic-credential-id"),
                 request_server_variables=ctx_req.server_variables,
@@ -823,7 +800,7 @@ async def _handle_within_deadline(
         except CredentialBindingExpiredError as exc:
             # The agent's binding has ended: hold the call so its owner can
             # re-grant access (D14), when the call can be held at all.
-            if not _renewable(ctx, identity, exc):
+            if not renewal_is_holdable(ctx, identity, exc):
                 raise
             return await _hold_call(
                 request,
@@ -987,7 +964,7 @@ async def _handle_within_deadline(
         # Losing the race for a binding's last use ends it mid-call, before
         # anything is sent upstream: hold the call for renewal exactly as a
         # binding found ended up front would, when it can be held at all.
-        if not _renewable(ctx, identity, exc):
+        if not renewal_is_holdable(ctx, identity, exc):
             raise
         return await _hold_call(
             request,
@@ -1524,36 +1501,6 @@ def _review_url(ctx: Context, request: Request, approval_id: str) -> str:
     return build_link(request, path)
 
 
-def _renewable(ctx: Context, identity: Identity, exc: CredentialBindingExpiredError) -> bool:
-    """Whether an ended binding's call can be held for renewal instead of refused.
-
-    Only an agent's call through a binding the resolver named and set to hold
-    after it ends (``after_expiry`` ``hold``), and only where a held request
-    can be kept (the platform keyset encrypts it).
-    """
-    return (
-        identity.actor_type == ActorType.AGENT
-        and bool(exc.ended_credential_id)
-        and exc.holds_for_renewal
-        and ctx.encryption_enabled
-    )
-
-
-def _renewal_refusal(
-    exc: CredentialBindingExpiredError, *, detail: str, extra: dict[str, object]
-) -> CredentialBindingExpiredError:
-    """The ended binding's 403, saying why no renewal was filed this time."""
-    refusal = CredentialBindingExpiredError(
-        f"{exc.detail}; {detail}",
-        extra={**exc.extra, **extra},
-        directive=exc.directive,
-        instance=exc.instance,
-    )
-    refusal.ended_credential_id = exc.ended_credential_id
-    refusal.holds_for_renewal = exc.holds_for_renewal
-    return refusal
-
-
 async def _handle_hold(
     request: Request,
     ctx_req: ExecuteRequestContext,
@@ -1606,7 +1553,6 @@ async def _hold_call(
     renewed it since, the 403 is raised instead, saying which (with the
     pending review's link).
     """
-    kind = HeldExecutionKind.GRANT_RENEWAL if ended is not None else HeldExecutionKind.EXECUTION
     if not ctx.encryption_enabled:
         raise ApprovalHoldUnavailableError(
             "This call needs human approval, but the deployment has no credentials "
@@ -1614,9 +1560,6 @@ async def _hold_call(
             type="approval_hold_unavailable",
             instance=request.url.path,
         )
-    cfg = ctx.config.held_executions
-    parsed_url = urlparse(ctx_req.upstream_url)
-    path = parsed_url.path
     execution_id = mint_execution_id()
     with stage(ServerTimingStage.BODY):
         body = await _read_request_body(request, ctx_req.method, ctx)
@@ -1652,12 +1595,11 @@ async def _hold_call(
     # Nothing is filed for a request whose caller has already timed out.
     ensure_not_expired()
 
-    async with stage(ServerTimingStage.PERSIST), ctx.admin_db.transaction() as session:
-        try:
-            hold = await file_hold(
-                session,
-                agent_id=identity.sub,
-                actor_type=identity.actor_type.value,
+    with stage(ServerTimingStage.PERSIST):
+        hold, review_url = await file_held_call(
+            ctx,
+            HoldRequest(
+                identity=identity,
                 credential_id=credential_id,
                 matched_rule_id=matched_rule_id,
                 api_vendor=ctx_req.api_vendor or "",
@@ -1665,100 +1607,18 @@ async def _hold_call(
                 api_version=ctx_req.api_version or "",
                 operation_id=ctx_req.operation_id,
                 method=ctx_req.method,
-                path=path,
-                query=parsed_url.query,
                 upstream_url=ctx_req.upstream_url,
                 body=body,
                 headers=request.headers,
                 cookie=_inbound_cookie(request),
-                trace_id=valid_trace_id_or_none(ctx_req.trace_id),
+                trace_id=ctx_req.trace_id,
                 execution_id=execution_id,
                 payload=payload,
-                ttl_seconds=cfg.ttl_seconds,
-                max_pending=cfg.max_pending_per_agent,
-                kind=kind,
-            )
-        except RenewalPendingError as exc:
-            assert ended is not None
-            review = _review_url(ctx, request, exc.approval_id)
-            raise _renewal_refusal(
-                ended,
-                detail=f"a renewal is waiting for review at {review}",
-                extra={"held_execution_id": exc.approval_id, "review_url": review},
-            ) from exc
-        except RenewalDeniedError as exc:
-            assert ended is not None
-            raise _renewal_refusal(
-                ended,
-                detail=(
-                    f"renewing it was denied on {exc.denied_at.strftime('%Y-%m-%d %H:%M UTC')}"
-                    " and only the operator can renew it now"
-                ),
-                extra={"renewal_denied_at": exc.denied_at.isoformat()},
-            ) from exc
-        except PendingApprovalLimitError as exc:
-            raise ApprovalPendingLimitError(
-                f"Agent '{identity.sub}' already has {exc.pending} executions pending "
-                f"approval (limit {exc.limit})",
-                type="approval_pending_limit_reached",
-                extra={"pending": exc.pending, "limit": exc.limit},
-                directive=approval_pending_limit_directive(pending=exc.pending, limit=exc.limit),
                 instance=request.url.path,
-            ) from exc
-        review_url = _review_url(ctx, request, hold.approval_id)
-        if not hold.joined:
-            # An identity resolved from a JWT carries no name; read it from the
-            # agent row then, so every approval event names the agent alike.
-            name = identity.actor_name or await held_agent_name(session, identity.sub)
-            agent = summary_label(name, identity.sub)
-            summary = f"Agent {agent} wants to {ctx_req.method} {summary_text(path)}"
-            if ended is not None:
-                summary = (
-                    f"Agent {agent}'s access to {ctx_req.api_vendor} has ended; it asks for "
-                    f"access to be re-granted for {ctx_req.method} {summary_text(path)}"
-                )
-            await emit_event_best_effort(
-                session,
-                type=EventType.EXECUTION_APPROVAL_REQUESTED,
-                severity=EventSeverity.WARNING,
-                summary=summary,
-                requires_action=True,
-                trace_id=valid_trace_id_or_none(ctx_req.trace_id),
-                execution_id=execution_id,
-                job_id=hold.job_id,
-                created_by=identity.sub,
-                actor_id=identity.sub,
-                actor_type=identity.actor_type.value,
-                data={
-                    "held_execution_id": hold.approval_id,
-                    "agent_id": identity.sub,
-                    "method": ctx_req.method,
-                    "path": path,
-                    "api_vendor": ctx_req.api_vendor,
-                    "api_name": ctx_req.api_name,
-                    "api_version": ctx_req.api_version,
-                    "review_url": review_url,
-                    "expires_at": hold.expires_at.isoformat(),
-                    "kind": kind.value,
-                    **(
-                        {
-                            "credential_id": credential_id,
-                            "expired_reason": ended.extra.get("expired_reason"),
-                        }
-                        if ended is not None
-                        else {}
-                    ),
-                },
-            )
-
-    logger.info(
-        "execution_held",
-        approval_id=hold.approval_id,
-        job_id=hold.job_id,
-        joined=hold.joined,
-        method=ctx_req.method,
-        kind=kind.value,
-    )
+                ended=ended,
+            ),
+            review_url=lambda approval_id: _review_url(ctx, request, approval_id),
+        )
     base = ctx.config.broker.jobs_api_base_url or ""
     held = f"{base}/executions/holds/{hold.approval_id}"
     resp_body = HeldExecutionAcceptedResponse(
@@ -1873,8 +1733,7 @@ async def proxy(
     upstream_url: str,
     request: Request,
     identity: RequireExecuteAccess,
-    credential_deriver: CredentialDeriver,
-    agent_rule_evaluator: AgentRuleEvaluatorDep,
+    pdp: PolicyDecisionPointDep,
     runner: HttpRunnerDep,
     idempotency: IdempotencyStoreDep,
     ctx: Context = Depends(get_ctx),
@@ -1885,8 +1744,7 @@ async def proxy(
         request.method,
         ctx,
         identity,
-        credential_deriver,
-        agent_rule_evaluator,
+        pdp,
         runner,
         idempotency,
     )

@@ -34,6 +34,7 @@ from jentic_one.broker.adapters.runners.http import HttpRunner
 from jentic_one.broker.core.headers import JenticHeader
 from jentic_one.broker.core.token_validation import CachedTokenValidator
 from jentic_one.broker.services.auth import DualTokenValidator, JwtTokenValidator, JwtVerifier
+from jentic_one.broker.services.policy.pdp import InProcessPdp
 from jentic_one.broker.web.deps import get_http_runner
 from jentic_one.broker.web.errors import install_broker_error_handlers
 from jentic_one.broker.web.routers import execute
@@ -258,8 +259,11 @@ def _app(
         jwt=JwtTokenValidator(verifier=JwtVerifier(secret=_JWT_SECRET)),
     )
     app.state.broker_registry_resolver = _Resolver()
-    app.state.broker_credential_deriver = _Deriver()
-    app.state.broker_agent_rule_evaluator = _DenyAll() if deny else _AllowAll()
+    app.state.broker_pdp = InProcessPdp.with_policy(
+        ctx,
+        credential_deriver=_Deriver(),
+        agent_rule_evaluator=_DenyAll() if deny else _AllowAll(),
+    )
     app.dependency_overrides[get_http_runner] = lambda: runner
     return app
 

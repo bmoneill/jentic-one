@@ -54,10 +54,10 @@ from jentic_one.broker.services.credentials.resolver import (
 from jentic_one.broker.services.policy.failures import CredentialFailureMapper
 from jentic_one.broker.services.policy.handle import CredentialCandidateFilter, CredentialHandle
 from jentic_one.broker.services.policy.pdp import (
+    DeliveryAuthorizer,
     DeliveryDecision,
     DeliveryRequest,
     InProcessPdp,
-    PolicyDecisionPoint,
     RenewalHold,
 )
 from jentic_one.shared.auth.identity import Identity
@@ -99,7 +99,7 @@ class CredentialService:
         *,
         connect_registrations: ConnectableRegistrationSourceProtocol | None = None,
         candidate_scopes_out: dict[str, CredentialScope] | None = None,
-        pdp: PolicyDecisionPoint | None = None,
+        pdp: DeliveryAuthorizer | None = None,
         verifier: DecisionVerifier | None = None,
     ) -> None:
         self._ctx = ctx
@@ -110,8 +110,8 @@ class CredentialService:
             signer, verifier = in_process_decision_keys()
             pdp = InProcessPdp(ctx, signer)
         elif verifier is None:
-            raise ValueError("a PolicyDecisionPoint needs a DecisionVerifier pinning its keys")
-        self._pdp: PolicyDecisionPoint = pdp
+            raise ValueError("a delivery authorizer needs a DecisionVerifier pinning its keys")
+        self._pdp: DeliveryAuthorizer = pdp
         self._verifier: DecisionVerifier = verifier
         # Shared OAuth-app registrations the 424 directive may suggest; ``None``
         # reads them from the control DB on the denial path.

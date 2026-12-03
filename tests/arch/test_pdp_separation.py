@@ -21,6 +21,16 @@ pytestmark = pytest.mark.arch
 
 CREDENTIALS_DIR = SRC_ROOT / "broker" / "services" / "credentials"
 POLICY_DIR = SRC_ROOT / "broker" / "services" / "policy"
+REPOS_DIR = SRC_ROOT / "broker" / "repos"
+# The policy side's data access: grants, bindings and rules. They stay in the
+# repos layer (the only place broker code may touch the DB) but, like the
+# policy package, must never reach credential material.
+POLICY_REPOS = (
+    "credential_binding_resolver.py",
+    "caching_credential_deriver.py",
+    "agent_rule_evaluator.py",
+    "binding_use_repo.py",
+)
 AUTHORIZER = SRC_ROOT / "broker" / "services" / "policy" / "authorization.py"
 
 # Modules whose only purpose is turning a selected credential into material.
@@ -117,3 +127,51 @@ def test_credential_delivery_makes_no_policy_decision() -> None:
                 if any(m == p or m.startswith(p + ".") for p in _POLICY_MODULES)
             )
     assert not found, "broker/services/credentials must not decide policy:\n" + "\n".join(found)
+
+
+def test_the_policy_repositories_reach_no_credential_material() -> None:
+    violations = [
+        v for name in POLICY_REPOS for v in _violations(REPOS_DIR / name, forbid_orchestrator=True)
+    ]
+    assert not violations, "policy-side repos must not load credential material:\n" + (
+        "\n".join(violations)
+    )
+
+
+# What a route may take from the policy package: the PDP protocol and the data
+# it exchanges, plus hold filing (it needs the review link the route builds, so
+# it joins the protocol when the PDP can run elsewhere). Never the selection,
+# binding derivation, rule evaluation or use-spend code behind them.
+_ROUTER_POLICY_ALLOWED: dict[str, frozenset[str] | None] = {
+    "jentic_one.broker.services.policy.pdp": None,
+    "jentic_one.broker.services.policy.handle": None,
+    "jentic_one.broker.services.policy.holds": None,
+    "jentic_one.broker.services.policy.authorization": frozenset({"ExecutionAuthorization"}),
+}
+
+
+def test_routes_reach_policy_only_through_the_decision_point() -> None:
+    found: list[str] = []
+    for path in sorted((SRC_ROOT / "broker" / "web" / "routers").rglob("*.py")):
+        tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
+        for node in ast.walk(tree):
+            if not isinstance(node, ast.ImportFrom) or not node.module:
+                continue
+            if not node.module.startswith("jentic_one.broker.services.policy"):
+                continue
+            if node.module == "jentic_one.broker.services.policy":
+                found.append(f"{path}:{node.lineno} imports from the package root")
+                continue
+            if node.module not in _ROUTER_POLICY_ALLOWED:
+                found.append(f"{path}:{node.lineno} imports {node.module}")
+                continue
+            names = _ROUTER_POLICY_ALLOWED[node.module]
+            if names is not None:
+                found.extend(
+                    f"{path}:{node.lineno} imports {a.name} from {node.module}"
+                    for a in node.names
+                    if a.name not in names
+                )
+    assert not found, "routes must ask the PolicyDecisionPoint, not policy internals:\n" + (
+        "\n".join(found)
+    )

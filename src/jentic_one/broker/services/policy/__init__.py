@@ -2,6 +2,7 @@
 
 from jentic_one.broker.services.policy.binding_use import BindingUseSpender
 from jentic_one.broker.services.policy.pdp import (
+    DeliveryAuthorizer,
     DeliveryDecision,
     DeliveryRequest,
     InProcessPdp,
@@ -11,6 +12,7 @@ from jentic_one.broker.services.policy.pdp import (
 
 __all__ = [
     "BindingUseSpender",
+    "DeliveryAuthorizer",
     "DeliveryDecision",
     "DeliveryRequest",
     "InProcessPdp",

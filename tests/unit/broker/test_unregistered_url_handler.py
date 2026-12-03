@@ -441,8 +441,7 @@ async def _run_handle(request: Request) -> Response:
         "GET",
         ctx,
         _identity(),
-        MagicMock(),  # credential_deriver
-        MagicMock(),  # agent_rule_evaluator
+        MagicMock(),  # pdp
         MagicMock(),  # runner
         None,  # idempotency
     )

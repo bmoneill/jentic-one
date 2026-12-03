@@ -48,7 +48,8 @@ from jentic_one.broker.core.schemas import ExecuteRequestContext
 from jentic_one.broker.repos import CredentialBindingResolver
 from jentic_one.broker.services.policy.authorization import derive_credential_bindings
 from jentic_one.broker.services.policy.binding_use import BindingUseSpender
-from jentic_one.broker.web.routers.execute import _hold_call, _renewable
+from jentic_one.broker.services.policy.holds import renewal_is_holdable
+from jentic_one.broker.web.routers.execute import _hold_call
 from jentic_one.control.core.schema.credentials import Credential
 from jentic_one.shared.auth.expiry import as_utc
 from jentic_one.shared.auth.grant_renewal import GrantRenewalPolicy
@@ -647,9 +648,9 @@ async def test_a_binding_set_to_refuse_is_never_held(
 ) -> None:
     """``after_expiry: refuse`` keeps the plain 403: the agent asks its owner instead."""
     ended = _ended(_CREDENTIAL)
-    assert _renewable(integration_context, parties.agent, ended)
+    assert renewal_is_holdable(integration_context, parties.agent, ended)
     ended.holds_for_renewal = False
-    assert not _renewable(integration_context, parties.agent, ended)
+    assert not renewal_is_holdable(integration_context, parties.agent, ended)
 
 
 async def _ended_denial(
@@ -727,7 +728,7 @@ async def test_several_ended_accounts_and_no_selector_hold_nothing(
     ctx = integration_context
     refused = await _ended_denial(ctx, parties.agent)
     assert refused.ended_credential_id is None
-    assert not _renewable(ctx, parties.agent, refused)
+    assert not renewal_is_holdable(ctx, parties.agent, refused)
     assert "name the one you mean" in refused.detail
     assert refused.extra is not None
     assert [c["credential_id"] for c in refused.extra["expired_credentials"]] == sorted(
@@ -934,7 +935,7 @@ async def test_losing_the_race_for_the_last_use_is_held_like_any_ended_binding(
 
     assert lost.value.ended_credential_id == _CREDENTIAL
     assert lost.value.holds_for_renewal is holds
-    assert _renewable(ctx, parties.agent, lost.value) is (holds and ctx.encryption_enabled)
+    assert renewal_is_holdable(ctx, parties.agent, lost.value) is (holds and ctx.encryption_enabled)
 
 
 async def _uses_left(ctx: Context) -> int | None:
@@ -989,7 +990,7 @@ async def test_naming_an_ended_binding_beside_a_live_one_is_told_it_ended(
     named = await _ended_denial(ctx, parties.agent, credential_id=_CREDENTIAL)
 
     assert named.ended_credential_id == _CREDENTIAL
-    assert _renewable(ctx, parties.agent, named) is ctx.encryption_enabled
+    assert renewal_is_holdable(ctx, parties.agent, named) is ctx.encryption_enabled
 
     # Naming the live one, or nothing, is not a denial at all.
     derived = await derive_credential_bindings(

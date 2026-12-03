@@ -8,7 +8,7 @@ import pytest
 
 from jentic_one.broker.core.errors import CredentialBindingExpiredError
 from jentic_one.broker.services.policy.authorization import derive_credential_bindings
-from jentic_one.broker.web.routers.execute import _renewable
+from jentic_one.broker.services.policy.holds import renewal_is_holdable
 from jentic_one.shared.auth.identity import Identity
 from jentic_one.shared.broker.protocols import CredentialDerivation, EndedBinding
 from jentic_one.shared.models import ActorType
@@ -67,4 +67,4 @@ def test_only_an_agents_call_with_a_named_binding_and_a_keyset_is_held(
     error.ended_credential_id = credential_id
     ctx = MagicMock()
     ctx.encryption_enabled = keyset
-    assert _renewable(ctx, identity, error) is expected
+    assert renewal_is_holdable(ctx, identity, error) is expected

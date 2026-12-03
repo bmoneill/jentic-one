@@ -41,6 +41,7 @@ from jentic_one.broker.adapters.runners.http import HttpRunner
 from jentic_one.broker.core.revisions import parse_revisions
 from jentic_one.broker.repos import AgentRuleEvaluator, CredentialBindingResolver
 from jentic_one.broker.services.discovery import discover, resolve_pin_for_api
+from jentic_one.broker.services.policy.pdp import InProcessPdp
 from jentic_one.broker.web.errors import install_broker_error_handlers
 from jentic_one.broker.web.routers.execute import _handle
 from jentic_one.registry.core.schema.api_revisions import ApiRevision
@@ -191,7 +192,15 @@ async def _broker(ctx: Context) -> AsyncIterator[httpx.AsyncClient]:
         @app.api_route("/{upstream_url:path}", methods=["GET", "POST"])
         async def proxy(upstream_url: str, request: Request) -> Response:
             return await _handle(
-                request, request.method, ctx, identity, deriver, evaluator, runner, None
+                request,
+                request.method,
+                ctx,
+                identity,
+                InProcessPdp.with_policy(
+                    ctx, credential_deriver=deriver, agent_rule_evaluator=evaluator
+                ),
+                runner,
+                None,
             )
 
         transport = httpx.ASGITransport(app=app, raise_app_exceptions=False)
