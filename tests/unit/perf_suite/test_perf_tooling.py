@@ -20,6 +20,7 @@ from typing import Any
 import pytest
 import yaml
 
+from jentic_one.shared.config import AppConfig
 from jentic_one.shared.crypto import registered_encryption_backends
 from jentic_one.shared.crypto.backends import unregister_encryption_backend
 from jentic_one.shared.crypto.errors import (
@@ -580,3 +581,53 @@ def test_every_encryption_variant_selects_the_fake_backend_through_the_hook() ->
     compose = (Path(__file__).parents[2] / "perf" / "docker-compose.perf.yaml").read_text()
     for knob in ("PERF_ENCRYPTION_BACKEND", "PERF_ENCRYPTION_LATENCY_MS", "PERF_ENCRYPTION_FAIL"):
         assert f"${{{knob}:-" in compose
+
+
+# ── the remote policy decision point variants ─────────────────────────────────
+
+
+def test_the_remote_pdp_variants_start_the_policy_service_and_point_the_broker_at_it() -> None:
+    for name in ("remote-pdp", "remote-pdp-cold"):
+        overrides = bench_overhead.VARIANTS[name]
+        assert overrides["PERF_POLICY_MODE"] == "remote"
+        assert overrides["PERF_POLICY_URL"] == "http://policy:8000"
+        assert bench_overhead.VARIANT_SERVICES[name] == ("policy",)
+    # The cold one is cold on both sides of the hop.
+    cold = bench_overhead.VARIANTS["remote-pdp-cold"]
+    assert {cold[k] for k in ("PERF_RESOLVE_TTL", "PERF_TOOLKIT_TTL", "PERF_RULE_TTL")} == {"0"}
+
+    compose = yaml.safe_load(
+        (Path(__file__).parents[2] / "perf" / "docker-compose.perf.yaml").read_text()
+    )
+    policy = compose["services"]["policy"]
+    assert policy["profiles"] == ["split"]
+    assert policy["environment"]["JENTIC__APPS"] == "policy"
+    broker_env = compose["services"]["broker"]["environment"]
+    assert broker_env["JENTIC__POLICY__MODE"].startswith("${PERF_POLICY_MODE:-in_process}")
+    for knob in ("RESOLVE_TTL", "TOOLKIT_TTL", "RULE_TTL"):
+        assert f"PERF_{knob}" in str(policy["environment"])
+
+
+def test_every_overhead_case_has_a_known_variant_and_each_remote_one_an_in_process_twin() -> None:
+    env = _env()
+    env.vendors = {
+        "perf-noauth": {"api": {"vendor": "v", "name": "n", "version": "1", "revision_id": "r"}}
+    }
+    by_name = {case.name: case for case in bench_overhead.cases(env)}
+
+    assert {case.variant for case in by_name.values()} <= set(bench_overhead.VARIANTS)
+    for name, case in by_name.items():
+        if case.variant.startswith("remote-pdp"):
+            twin = by_name[name.replace("-remote-pdp", "")]
+            assert twin.variant == ("cold-cache" if case.variant.endswith("cold") else "default")
+            assert (twin.vendor, twin.caller, twin.rates) == (case.vendor, case.caller, case.rates)
+
+
+def test_the_perf_config_carries_what_the_policy_service_and_a_remote_broker_need() -> None:
+    raw = yaml.safe_load((common.PERF_DIR / "config.perf.yaml").read_text())
+
+    for apps in (["policy"], ["broker"]):
+        config = dict(raw, apps=apps)
+        if apps == ["broker"]:
+            config["policy"] = {**raw["policy"], "mode": "remote", "url": "http://policy:8000"}
+        AppConfig.model_validate(config)

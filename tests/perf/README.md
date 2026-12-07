@@ -105,8 +105,30 @@ cache, probe freshness) belong to the package that ships it.
 payload size (small/1 KB/100 KB/1 MB), method, credential type (no-auth,
 bearer, API key in header/query/cookie, sigv4), caller auth (`jak_` API key,
 opaque `at_` token, HS256 JWT), revision pinning, streaming vs buffered
-persistence, idempotency replay, cold caches (all TTLs 0) and
-`Prefer: respond-async` (time-to-202 only — completion is `AsyncJobUser`).
+persistence, idempotency replay, cold caches (all TTLs 0), the remote policy
+decision hop (below) and `Prefer: respond-async` (time-to-202 only —
+completion is `AsyncJobUser`).
+
+#### Remote policy hop
+
+The `*-remote-pdp` cases run the broker with `policy.mode: remote` against a
+separate `policy` container (compose profile `split`, started and stopped by
+the variant — `bench_overhead` recreates it alongside the broker). Each has an
+in-process twin with the same vendor, caller and rates, so **the hop cost is
+the remote case's overhead minus its twin's**:
+
+| Case | Twin | What the hop adds |
+| --- | --- | --- |
+| `noauth-post-small-remote-pdp` | `noauth-post-small` | one execution decision, warm caches on both sides |
+| `bearer-post-small-remote-pdp` | `bearer-post-small` | execution decision + signed delivery decision (sign, verify, event write) |
+| `noauth-post-small-cold-remote-pdp` | `noauth-post-small-cold` | the same, all caches at TTL 0 on both sides |
+| `bearer-post-small-cold-remote-pdp` | `bearer-post-small-cold` | the same, all caches at TTL 0 on both sides |
+
+The policy service reads the same `PERF_RESOLVE_TTL` / `PERF_TOOLKIT_TTL` /
+`PERF_RULE_TTL` as the broker, and takes `PERF_POLICY_CPUS` (default `2`) and
+`PERF_POLICY_PORT` (default `18200`). Broker and policy share one Docker
+network on one host, so the numbers are a floor for the hop: a real
+cluster adds network latency per call (two calls on the bearer path).
 
 Targets live in [`Makefile`](Makefile) next to this README; the root
 `Makefile` passes `make perf-<target>` through (with variables), so run them
@@ -197,7 +219,9 @@ for Locust set them before `make perf-up` (or `docker compose up -d broker`).
 | `PERF_BREAKER` | `true` | `broker.resilience.circuit_breaker.enabled` |
 | `PERF_RATE_LIMIT` | `false` | `broker.resilience.rate_limit.enabled` |
 | `PERF_MAX_IN_FLIGHT` | `200` | `broker.resilience.max_in_flight` |
-| `PERF_RESOLVE_TTL` / `PERF_TOOLKIT_TTL` / `PERF_RULE_TTL` | `3.0` | broker cache TTLs |
+| `PERF_RESOLVE_TTL` / `PERF_TOOLKIT_TTL` / `PERF_RULE_TTL` | `3.0` | broker cache TTLs (also the policy service's, in the remote-PDP variants) |
+| `PERF_POLICY_MODE` / `PERF_POLICY_URL` | `in_process` / — | `policy.mode` / `policy.url` on the broker; the `remote-pdp` variants set `remote` and `http://policy:8000` |
+| `PERF_POLICY_CPUS` / `PERF_POLICY_PORT` | `2` / `18200` | policy service CPU cap / host port (profile `split` only) |
 | `PERF_ADMIN_POOL` / `PERF_CONTROL_POOL` / `PERF_REGISTRY_POOL` | `10` | `databases.<plane>.pool_max` |
 | `PERF_TRACING` | `none` | `observability.tracing.exporter` |
 | `PERF_WORKERS` | `1` | uvicorn workers (>1 uses the `--factory` path) |

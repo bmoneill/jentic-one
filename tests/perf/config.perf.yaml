@@ -94,6 +94,23 @@ broker:
     rate_limit:
       enabled: false
 
+# The split policy service, used only by the `remote-pdp` variants
+# (PERF_POLICY_MODE=remote; the `policy` compose service). A broker in
+# `in_process` mode ignores all of it. One throwaway token and signing key,
+# shared by both containers for convenience: the broker pins the public half
+# of `decision_signing` when it has no `decision_verification` of its own, which
+# a real deployment would not do (the broker never holds the private key).
+policy:
+  internal_token: "perf-policy-internal-token-0123456789abcdef"  # pragma: allowlist secret
+  decision_signing:
+    - kid: perf-decision-1
+      private_key_pem: |  # pragma: allowlist secret
+        -----BEGIN PRIVATE KEY-----
+        MIGHAgEAMBMGByqGSM49AgEGCCqGSM49AwEHBG0wawIBAQQg9u2WfiEL7Lx2Suhx
+        jG3MY6HJtWylLsADzVaM2nGWYLGhRANCAAQKFBO5kuLZbvAa/r6OmUKs6ugkKYFr
+        6Hlb7WP3GmgQXsECGCAtsaRxbpWCcrNtq39RNPaMSt23OM5x88s8qmtA
+        -----END PRIVATE KEY-----
+
 telemetry:
   enabled: false
 

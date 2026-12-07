@@ -76,11 +76,15 @@ def _fake_encryption(*, latency_ms: int, fail: str = "") -> dict[str, str]:
     }
 
 
+#: The policy decision made by the ``policy`` service over HTTP instead of in the broker.
+_REMOTE_PDP = {"PERF_POLICY_MODE": "remote", "PERF_POLICY_URL": "http://policy:8000"}
+_COLD = {"PERF_RESOLVE_TTL": "0", "PERF_TOOLKIT_TTL": "0", "PERF_RULE_TTL": "0"}
+
 #: Variant name -> PERF_* overrides applied to the broker container.
 VARIANTS: dict[str, dict[str, str]] = {
     "default": {},
     "buffered": {"PERF_STREAMING": "false"},
-    "cold-cache": {"PERF_RESOLVE_TTL": "0", "PERF_TOOLKIT_TTL": "0", "PERF_RULE_TTL": "0"},
+    "cold-cache": dict(_COLD),
     # Long TTLs so a measurement window never straddles a cache expiry (dbcost).
     "warm-cache": {"PERF_RESOLVE_TTL": "300", "PERF_TOOLKIT_TTL": "300", "PERF_RULE_TTL": "300"},
     # Encryption backend (O4): the fake backend through the perf hook, with
@@ -89,6 +93,18 @@ VARIANTS: dict[str, dict[str, str]] = {
     "enc-5ms": _fake_encryption(latency_ms=5),
     "enc-50ms": _fake_encryption(latency_ms=50),
     "enc-unavailable": _fake_encryption(latency_ms=0, fail="unavailable"),
+    # Remote policy decision point: the extra hops a split deployment pays. The
+    # warm variant is the steady state (the broker caches who a bearer is for a
+    # few seconds, the service caches its reads); the cold one is the worst
+    # case, with every call identifying its caller and reading its policy anew.
+    "remote-pdp": dict(_REMOTE_PDP),
+    "remote-pdp-cold": {**_REMOTE_PDP, **_COLD},
+}
+
+#: Variants that need the ``policy`` service running beside the broker.
+VARIANT_SERVICES: dict[str, tuple[str, ...]] = {
+    "remote-pdp": ("policy",),
+    "remote-pdp-cold": ("policy",),
 }
 
 
@@ -168,6 +184,26 @@ def cases(env: PerfEnv) -> list[Case]:
             max_requests=200,
             no_direct=True,
         ),
+        # Remote policy decision point. Read each against its in-process twin
+        # (noauth-post-small, bearer-post-small, the -cold pair): the difference of
+        # their broker-minus-direct overheads is what the split costs a call. The
+        # bearer cases add the delivery decision (a signature, its verification
+        # and the issued-decision event); the cold ones also identify the caller
+        # through the service on every call.
+        Case("noauth-post-small-remote-pdp", variant="remote-pdp"),
+        Case("bearer-post-small-remote-pdp", vendor="perf-bearer", variant="remote-pdp"),
+        Case("bearer-post-small-cold", vendor="perf-bearer", variant="cold-cache", rates=(1, 10)),
+        Case(
+            "noauth-post-small-cold-remote-pdp",
+            variant="remote-pdp-cold",
+            rates=(1, 10),
+        ),
+        Case(
+            "bearer-post-small-cold-remote-pdp",
+            vendor="perf-bearer",
+            variant="remote-pdp-cold",
+            rates=(1, 10),
+        ),
         # respond-async: oha only sees time-to-202; completion is a Locust user.
         Case(
             "noauth-async-202",
@@ -197,6 +233,19 @@ def apply_variant(name: str, current: str | None) -> str:
     overrides = VARIANTS[name]
     env = {**os.environ, **overrides}
     print(f"== variant {name}: {overrides or 'defaults'} (recreating broker)")
+    for service in VARIANT_SERVICES.get(name, ()):
+        # Recreated too: its caches follow the same PERF_*_TTL knobs as the broker's.
+        compose(
+            "--profile",
+            "split",
+            "up",
+            "-d",
+            "--force-recreate",
+            "--no-deps",
+            "--wait",
+            service,
+            env=env,
+        )
     compose("up", "-d", "--force-recreate", "--no-deps", "--wait", "broker", env=env)
     port = os.environ.get("PERF_BROKER_PORT", "18100")
     wait_healthy(BROKER_HOST_HEALTH.format(port=port))
@@ -360,6 +409,9 @@ def restore_default(state: dict[str, str | None]) -> None:
     if state["variant"] not in (None, "default"):
         state["variant"] = UNKNOWN_VARIANT
         state["variant"] = apply_variant("default", None)
+        # Leave the stack as it was found: the policy service only runs for the
+        # variants that use it.
+        compose("--profile", "split", "stop", "policy")
 
 
 def fmt_num(value: float | None, spec: str = ".2f") -> str:

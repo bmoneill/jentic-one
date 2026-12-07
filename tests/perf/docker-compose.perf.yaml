@@ -113,6 +113,10 @@ services:
       JENTIC__BROKER__RESILIENCE__CIRCUIT_BREAKER__ENABLED: ${PERF_BREAKER:-true}
       JENTIC__BROKER__RESILIENCE__RATE_LIMIT__ENABLED: ${PERF_RATE_LIMIT:-false}
       JENTIC__BROKER__RESILIENCE__MAX_IN_FLIGHT: ${PERF_MAX_IN_FLIGHT:-200}
+      # Where policy decisions are made: in the broker (the default) or by the
+      # `policy` service below (the remote-pdp variants set both).
+      JENTIC__POLICY__MODE: ${PERF_POLICY_MODE:-in_process}
+      JENTIC__POLICY__URL: ${PERF_POLICY_URL:-}
       JENTIC__BROKER__RESOLVE_CACHE_TTL_SECONDS: ${PERF_RESOLVE_TTL:-3.0}
       JENTIC__BROKER__TOOLKIT_CACHE_TTL_S: ${PERF_TOOLKIT_TTL:-3.0}
       JENTIC__BROKER__RULE_CACHE_TTL_S: ${PERF_RULE_TTL:-3.0}
@@ -145,6 +149,30 @@ services:
       migrate: { condition: service_completed_successfully }
     ports: ["127.0.0.1:${PERF_BROKER_PORT:-18100}:8000"]
     cpus: ${PERF_BROKER_CPUS:-2}
+    healthcheck: *health
+
+  # The split policy decision point (profile `split`), started on demand by the
+  # remote-pdp variants (tests/perf/bench_overhead.py). Same image and config as
+  # the broker, as its own surface; it reads the databases the broker would, and
+  # its caches follow the same PERF_*_TTL knobs so a cold-cache variant is cold
+  # on both sides of the hop.
+  policy:
+    <<: *jentic
+    profiles: [split]
+    environment:
+      JENTIC_CONFIG_FILE: /etc/jentic/config.yaml
+      JENTIC__APPS: policy
+      JENTIC__BROKER__RESOLVE_CACHE_TTL_SECONDS: ${PERF_RESOLVE_TTL:-3.0}
+      JENTIC__BROKER__TOOLKIT_CACHE_TTL_S: ${PERF_TOOLKIT_TTL:-3.0}
+      JENTIC__BROKER__RULE_CACHE_TTL_S: ${PERF_RULE_TTL:-3.0}
+      JENTIC__DATABASES__ADMIN__POOL_MAX: ${PERF_ADMIN_POOL:-10}
+      JENTIC__DATABASES__CONTROL__POOL_MAX: ${PERF_CONTROL_POOL:-10}
+      JENTIC__DATABASES__REGISTRY__POOL_MAX: ${PERF_REGISTRY_POOL:-10}
+      JENTIC__OBSERVABILITY__TRACING__EXPORTER: ${PERF_TRACING:-none}
+    depends_on:
+      migrate: { condition: service_completed_successfully }
+    ports: ["127.0.0.1:${PERF_POLICY_PORT:-18200}:8000"]
+    cpus: ${PERF_POLICY_CPUS:-2}
     healthcheck: *health
 
   smoke-upstream:
