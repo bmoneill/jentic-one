@@ -17,8 +17,11 @@ from jentic_one.broker.core.delivery_decision import configured_decision_signer
 from jentic_one.broker.core.setup import (
     BrokerCacheInvalidator,
     build_policy_components,
+    build_queued_execution_authorizer,
     build_token_validation,
+    build_worker_actor_status,
 )
+from jentic_one.broker.repos.job_repo import RunningJobs
 from jentic_one.broker.web.errors import install_broker_error_handlers
 from jentic_one.policy.web.routers import decisions
 from jentic_one.shared.context import Context
@@ -66,6 +69,11 @@ def create_app(ctx: Context, container: AppContainer | None = None) -> FastAPI:
     app.state.policy_token_validator = tokens.validator
     app.state.policy_internal_token = ctx.config.policy.internal_token
     app.state.policy_max_body_bytes = max_decision_body_bytes(ctx)
+    # What the broker's worker asks when it runs a queued job: the same
+    # (uncached) re-authorization and live actor read it would make in-process.
+    app.state.policy_queued_authorizer = build_queued_execution_authorizer(ctx)
+    app.state.policy_actor_status = build_worker_actor_status(ctx)
+    app.state.policy_running_jobs = RunningJobs(ctx.admin_db)
     invalidator = BrokerCacheInvalidator(
         opaque=tokens.opaque,
         api_key=tokens.api_key,

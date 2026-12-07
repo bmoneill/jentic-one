@@ -210,10 +210,19 @@ def create_app(ctx: Context, container: AppContainer | None = None) -> FastAPI:
         # still active and holding the execute scope, binding still present,
         # rules still allow) with the sync route's policy — injection never
         # trusts the enqueue-time verdict.
-        app.state.broker_execution_authorizer = build_queued_execution_authorizer(ctx)
-        # The worker re-reads the enqueuing actor's row right before injection
-        # and builds the identity it injects for from that live status.
-        app.state.broker_actor_status = build_worker_actor_status(ctx)
+        #
+        # With a ``policy`` service the worker asks it instead (``kind: queued``):
+        # the same checks, made where the policy data is, so the broker needs
+        # none of it for queued work.
+        remote_pdp = getattr(app.state, "broker_pdp", None)
+        if isinstance(remote_pdp, RemotePdp):
+            app.state.broker_execution_authorizer = remote_pdp
+            app.state.broker_actor_status = remote_pdp
+        else:
+            app.state.broker_execution_authorizer = build_queued_execution_authorizer(ctx)
+            # The worker re-reads the enqueuing actor's row right before injection
+            # and builds the identity it injects for from that live status.
+            app.state.broker_actor_status = build_worker_actor_status(ctx)
         try:
             yield
         finally:

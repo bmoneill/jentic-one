@@ -23,10 +23,14 @@ from jentic_one.broker.services.policy.authorization import ExecutionAuthorizati
 from jentic_one.broker.services.policy.holds import FiledHold, HoldFiling
 from jentic_one.broker.services.policy.pdp import DeliveryDecision, DeliveryRequest, RenewalHold
 from jentic_one.broker.services.policy.wire import (
+    ACTOR_AUTHORITY_PATH,
     DELIVERY_PATH,
     EXECUTION_PATH,
     HOLD_PATH,
     IDENTITY_PATH,
+    QUEUED_PATH,
+    ActorAuthorityBody,
+    ActorAuthorityOutcome,
     DeliveryOutcome,
     DeliveryRequestBody,
     ExecutionOutcome,
@@ -35,11 +39,18 @@ from jentic_one.broker.services.policy.wire import (
     HoldRequestBody,
     IdentityOutcome,
     IdentityRequest,
+    QueuedOutcomeBody,
+    QueuedRequestBody,
     WireError,
 )
 from jentic_one.shared.auth.identity import Identity
 from jentic_one.shared.config import PolicyConfig
 from jentic_one.shared.deadline import remaining_budget
+from jentic_one.shared.jobs.protocols import (
+    ActorAuthority,
+    QueuedExecutionRequest,
+    QueuedExecutionVerdict,
+)
 from jentic_one.shared.schemas import APIReference
 from jentic_one.shared.tracing import instrument_outbound_client
 
@@ -167,6 +178,49 @@ class RemotePdp:
         if outcome.outcome == "decision" and outcome.decision is not None:
             return outcome.decision.to_decision()
         raise _unavailable("malformed_outcome")
+
+    async def authorize(self, request: QueuedExecutionRequest) -> QueuedExecutionVerdict:
+        """Re-authorize a queued execution at run time (the worker's ``ExecutionAuthorizer``)."""
+        budget = remaining_budget()
+        outcome = await self._post(
+            QUEUED_PATH,
+            QueuedRequestBody(request=request, deadline_s=budget),
+            QueuedOutcomeBody,
+            budget,
+        )
+        return outcome.verdict
+
+    async def authority(
+        self,
+        *,
+        actor_id: str,
+        actor_type: str,
+        permission: str,
+        auth_token_sha256: str | None = None,
+        auth_method: str | None = None,
+        oauth_client_id: str | None = None,
+        oauth_grant_id: str | None = None,
+        session_generation: int | None = None,
+    ) -> ActorAuthority:
+        """Whether the enqueuing actor may still execute (the worker's ``ActorStatusReader``)."""
+        budget = remaining_budget()
+        outcome = await self._post(
+            ACTOR_AUTHORITY_PATH,
+            ActorAuthorityBody(
+                actor_id=actor_id,
+                actor_type=actor_type,
+                permission=permission,
+                auth_token_sha256=auth_token_sha256,
+                auth_method=auth_method,
+                oauth_client_id=oauth_client_id,
+                oauth_grant_id=oauth_grant_id,
+                session_generation=session_generation,
+                deadline_s=budget,
+            ),
+            ActorAuthorityOutcome,
+            budget,
+        )
+        return ActorAuthority(active=outcome.active, holds_permission=outcome.holds_permission)
 
     async def file_hold(self, filing: HoldFiling) -> FiledHold:
         budget = remaining_budget()

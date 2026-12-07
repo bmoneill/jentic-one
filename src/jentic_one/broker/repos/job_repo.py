@@ -16,6 +16,7 @@ from typing import Any
 from sqlalchemy import String, Text, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from jentic_one.shared.db import DatabaseSession
 from jentic_one.shared.db.types import UTCDateTime, json_variant
 from jentic_one.shared.models.jobs import JobKind
 
@@ -173,3 +174,36 @@ class BrokerJobRepository:
             available_until=_as_optional_aware_datetime(row.available_until),
             created_at=_as_aware_datetime(row.created_at),
         )
+
+
+_SELECT_RUNNING_JOB_ACTOR = text(
+    "SELECT j.created_by, j.actor_type FROM jobs j"
+    " WHERE j.id = :job_id AND j.kind = :kind AND j.status = :status"
+).columns(created_by=String, actor_type=String)
+
+
+class RunningJobs:
+    """Who a running execution job was enqueued by, read from the admin database."""
+
+    def __init__(self, admin_db: DatabaseSession) -> None:
+        self._admin_db = admin_db
+
+    async def actor(self, job_id: str) -> tuple[str, str] | None:
+        """``(actor_id, actor_type)`` of the running execution job ``job_id``, or ``None``."""
+        async with self._admin_db.read_session() as session:
+            return await running_execution_actor(session, job_id)
+
+
+async def running_execution_actor(session: AsyncSession, job_id: str) -> tuple[str, str] | None:
+    """``(actor_id, actor_type)`` of a *running* execution job, or ``None``.
+
+    What the policy side checks a queued call against: only a job the worker has
+    claimed, enqueued by that actor, can be authorized or released credentials.
+    """
+    row = (
+        await session.execute(
+            _SELECT_RUNNING_JOB_ACTOR,
+            {"job_id": job_id, "kind": JobKind.EXECUTION.value, "status": "running"},
+        )
+    ).first()
+    return None if row is None else (str(row[0]), str(row[1]))

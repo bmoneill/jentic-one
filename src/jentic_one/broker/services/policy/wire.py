@@ -52,11 +52,14 @@ from jentic_one.shared.auth.identity import Identity
 from jentic_one.shared.broker.execution import ErrorOrigin
 from jentic_one.shared.broker.protocols import RuleVerdict
 from jentic_one.shared.jobs.hold import HoldOutcome
+from jentic_one.shared.jobs.protocols import QueuedExecutionRequest, QueuedExecutionVerdict
 from jentic_one.shared.schemas import APIReference
 
 EXECUTION_PATH = "/internal/v1/decisions/execution"
 DELIVERY_PATH = "/internal/v1/decisions/delivery"
 HOLD_PATH = "/internal/v1/decisions/hold"
+QUEUED_PATH = "/internal/v1/decisions/queued"
+ACTOR_AUTHORITY_PATH = "/internal/v1/actor-authority"
 IDENTITY_PATH = "/internal/v1/identity"
 
 #: Instance attributes that carry state beyond the base error's constructor
@@ -456,3 +459,38 @@ class HoldOutcomeBody(BaseModel):
     outcome: Literal["filed", "denied"]
     hold: WireHold | None = None
     error: WireError | None = None
+
+
+class QueuedRequestBody(BaseModel):
+    """A queued execution to re-authorize at run time; ``deadline_s`` is the caller's budget.
+
+    ``request.job_id`` must name a running job enqueued by ``request.actor_id``:
+    the service checks, so a broker cannot ask on behalf of an actor that has no
+    job to run.
+    """
+
+    request: QueuedExecutionRequest
+    deadline_s: float | None = None
+
+
+class QueuedOutcomeBody(BaseModel):
+    verdict: QueuedExecutionVerdict
+
+
+class ActorAuthorityBody(BaseModel):
+    """The worker's live read of whether an enqueuing actor may still execute."""
+
+    actor_id: str
+    actor_type: str
+    permission: str
+    auth_token_sha256: str | None = None
+    auth_method: str | None = None
+    oauth_client_id: str | None = None
+    oauth_grant_id: str | None = None
+    session_generation: int | None = None
+    deadline_s: float | None = None
+
+
+class ActorAuthorityOutcome(BaseModel):
+    active: bool
+    holds_permission: bool

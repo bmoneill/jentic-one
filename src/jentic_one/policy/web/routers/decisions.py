@@ -18,12 +18,17 @@ from jentic_one.broker.core.errors import (
     PayloadTooLargeError,
 )
 from jentic_one.broker.core.token_validation import TokenValidator
+from jentic_one.broker.repos.job_repo import RunningJobs
 from jentic_one.broker.services.policy.pdp import PolicyDecisionPoint, RenewalHold
 from jentic_one.broker.services.policy.wire import (
+    ACTOR_AUTHORITY_PATH,
     DELIVERY_PATH,
     EXECUTION_PATH,
     HOLD_PATH,
     IDENTITY_PATH,
+    QUEUED_PATH,
+    ActorAuthorityBody,
+    ActorAuthorityOutcome,
     DeliveryOutcome,
     DeliveryRequestBody,
     ExecutionOutcome,
@@ -32,6 +37,8 @@ from jentic_one.broker.services.policy.wire import (
     HoldRequestBody,
     IdentityOutcome,
     IdentityRequest,
+    QueuedOutcomeBody,
+    QueuedRequestBody,
     WireDecision,
     WireError,
     WireExecutionAuthorization,
@@ -42,6 +49,9 @@ from jentic_one.policy.web.auth import require_internal_token
 from jentic_one.shared.auth.errors import TokenValidationError
 from jentic_one.shared.auth.identity import Identity
 from jentic_one.shared.deadline import bind_request_deadline
+from jentic_one.shared.jobs.protocols import QueuedExecutionVerdict
+from jentic_one.shared.jobs.queued_denials import inactive_actor_problem, queued_execution_instance
+from jentic_one.shared.models import ActorType
 
 
 async def limit_body(request: Request) -> None:
@@ -73,6 +83,15 @@ router = APIRouter(dependencies=[Depends(require_internal_token), Depends(limit_
 def _pdp(request: Request) -> PolicyDecisionPoint:
     pdp: PolicyDecisionPoint = request.app.state.policy_pdp
     return pdp
+
+
+async def _require_running_job(request: Request, job_id: str, identity: Identity) -> None:
+    """Refuse a queued call whose actor is not the one a running job was enqueued by."""
+    jobs: RunningJobs = request.app.state.policy_running_jobs
+    if await jobs.actor(job_id) != (identity.sub, identity.actor_type.value):
+        raise AgentAuthenticationFailedError(
+            "No running job was enqueued by this actor", instance=request.url.path
+        )
 
 
 async def _authenticated(request: Request, claimed: Identity, credential: str | None) -> Identity:
@@ -167,6 +186,10 @@ async def decide_delivery(body: DeliveryRequestBody, request: Request) -> Delive
             if body.agent_credential is not None or delivery.use_key is None:
                 identity = await _authenticated(request, body.identity, body.agent_credential)
                 delivery = replace(delivery, identity=identity)
+            else:
+                # Queued work has no bearer: the identity it names must be the
+                # one a running job was enqueued by.
+                await _require_running_job(request, delivery.use_key, delivery.identity)
             outcome = await _pdp(request).authorize_delivery(delivery)
         except BrokerError as exc:
             return DeliveryOutcome(outcome="denied", error=WireError.of(exc))
@@ -190,3 +213,56 @@ async def file_hold(body: HoldRequestBody, request: Request) -> HoldOutcomeBody:
         except BrokerError as exc:
             return HoldOutcomeBody(outcome="denied", error=WireError.of(exc))
     return HoldOutcomeBody(outcome="filed", hold=WireHold.of(filed))
+
+
+@router.post(
+    QUEUED_PATH,
+    operation_id="policyAuthorizeQueued",
+    include_in_schema=False,
+)
+async def authorize_queued(body: QueuedRequestBody, request: Request) -> QueuedOutcomeBody:
+    """Re-authorize a queued execution at run time, for the actor its running job names."""
+    queued = body.request
+    instance = queued_execution_instance(queued.upstream_url)
+    with bind_request_deadline(body.deadline_s or 0):
+        try:
+            if queued.job_id is None:
+                raise AgentAuthenticationFailedError(
+                    "A queued authorization must name its job", instance=request.url.path
+                )
+            await _require_running_job(
+                request,
+                queued.job_id,
+                Identity(sub=queued.actor_id, actor_type=ActorType(queued.actor_type)),
+            )
+        except (BrokerError, ValueError):
+            return QueuedOutcomeBody(
+                verdict=QueuedExecutionVerdict(
+                    allowed=False, problem=inactive_actor_problem(instance)
+                )
+            )
+        verdict = await request.app.state.policy_queued_authorizer.authorize(queued)
+    return QueuedOutcomeBody(verdict=verdict)
+
+
+@router.post(
+    ACTOR_AUTHORITY_PATH,
+    operation_id="policyActorAuthority",
+    include_in_schema=False,
+)
+async def actor_authority(body: ActorAuthorityBody, request: Request) -> ActorAuthorityOutcome:
+    """Whether an enqueuing actor is still active and still holds the permission asked about."""
+    with bind_request_deadline(body.deadline_s or 0):
+        authority = await request.app.state.policy_actor_status.authority(
+            actor_id=body.actor_id,
+            actor_type=body.actor_type,
+            permission=body.permission,
+            auth_token_sha256=body.auth_token_sha256,
+            auth_method=body.auth_method,
+            oauth_client_id=body.oauth_client_id,
+            oauth_grant_id=body.oauth_grant_id,
+            session_generation=body.session_generation,
+        )
+    return ActorAuthorityOutcome(
+        active=authority.active, holds_permission=authority.holds_permission
+    )

@@ -52,6 +52,11 @@ from jentic_one.shared.broker.protocols import RuleVerdict
 from jentic_one.shared.config import PolicyConfig
 from jentic_one.shared.deadline import bind_request_deadline, remaining_budget
 from jentic_one.shared.jobs.hold import HoldOutcome
+from jentic_one.shared.jobs.protocols import (
+    ActorAuthority,
+    QueuedExecutionRequest,
+    QueuedExecutionVerdict,
+)
 from jentic_one.shared.models import ActorType
 from jentic_one.shared.models.credentials import CredentialType, StoredCredentialType
 from jentic_one.shared.schemas import APIReference
@@ -85,6 +90,33 @@ class _ScriptedValidator:
         if token != _BEARER:
             raise TokenValidationError("unknown_token")
         return _AGENT
+
+
+class _ScriptedJobs:
+    """The running jobs the service knows: ``job_1`` was enqueued by the agent."""
+
+    async def actor(self, job_id: str) -> tuple[str, str] | None:
+        return (_AGENT.sub, "agent") if job_id == "job_1" else None
+
+
+class _ScriptedQueued:
+    """The service's queued re-authorization and actor read: scripted answers, recorded asks."""
+
+    def __init__(self) -> None:
+        self.asked: list[QueuedExecutionRequest] = []
+        self.verdict = QueuedExecutionVerdict(
+            allowed=True, allowed_credential_ids=("cred_remote",), credential_id="cred_remote"
+        )
+        self.authority_asked: list[dict[str, Any]] = []
+        self.live = ActorAuthority(active=True, holds_permission=True)
+
+    async def authorize(self, request: QueuedExecutionRequest) -> QueuedExecutionVerdict:
+        self.asked.append(request)
+        return self.verdict
+
+    async def authority(self, **kwargs: Any) -> ActorAuthority:
+        self.authority_asked.append(kwargs)
+        return self.live
 
 
 class _ScriptedPdp:
@@ -151,6 +183,11 @@ def _policy_app(
     install_broker_error_handlers(app)
     app.state.policy_pdp = pdp
     app.state.policy_token_validator = _ScriptedValidator()
+    app.state.policy_running_jobs = _ScriptedJobs()
+    queued = _ScriptedQueued()
+    app.state.policy_queued_authorizer = queued
+    app.state.policy_actor_status = queued
+    app.state.policy_queued = queued
     app.state.policy_max_body_bytes = max_body
     app.state.policy_internal_token = None if token is None else SecretStr(token)
     return app
@@ -661,4 +698,134 @@ async def test_a_request_over_the_size_cap_is_refused_before_it_is_read() -> Non
         await remote.file_hold(_hold_request().filing(review_base=""))
 
     assert raised.value.extra == {"reason": "status_413"}
+    assert len(pdp.asked) == 1
+
+
+def _queued_request(**overrides: Any) -> QueuedExecutionRequest:
+    fields: dict[str, Any] = {
+        "actor_id": _AGENT.sub,
+        "actor_type": "agent",
+        "method": "GET",
+        "upstream_url": "https://api.example.com/v1/charges",
+        "api_vendor": "api.example.com",
+        "api_name": "payments",
+        "api_version": "1",
+        "credential_id": "cred_remote",
+        "server_variables": {"region": "eu"},
+        "job_id": "job_1",
+        "auth_token_sha256": "ab" * 32,
+        "auth_method": "jwt",
+        "auth_expires_at": datetime(2030, 1, 1, tzinfo=UTC),
+    }
+    fields.update(overrides)
+    return QueuedExecutionRequest(**fields)
+
+
+@asynccontextmanager
+async def _queued_remote(
+    keys: tuple[DecisionSigner, DecisionVerifier],
+) -> AsyncIterator[tuple[RemotePdp, _ScriptedQueued]]:
+    app = _policy_app(_ScriptedPdp(keys[0]))
+    client = httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app),
+        base_url="http://policy",
+        headers={"Authorization": f"Bearer {_TOKEN}"},
+    )
+    try:
+        yield RemotePdp(client, timeout_s=2.0), app.state.policy_queued
+    finally:
+        await client.aclose()
+
+
+async def test_a_queued_verdict_crosses_the_wire_whole(
+    keys: tuple[DecisionSigner, DecisionVerifier],
+) -> None:
+    async with _queued_remote(keys) as (remote, queued):
+        allowed = await remote.authorize(_queued_request())
+        queued.verdict = QueuedExecutionVerdict(
+            allowed=False, problem={"type": "action_denied", "status": 403, "detail": "no"}
+        )
+        denied = await remote.authorize(_queued_request())
+
+    assert allowed == QueuedExecutionVerdict(
+        allowed=True, allowed_credential_ids=("cred_remote",), credential_id="cred_remote"
+    )
+    assert denied.allowed is False
+    assert denied.problem == {"type": "action_denied", "status": 403, "detail": "no"}
+    # The request arrives as the worker built it.
+    assert queued.asked[0] == _queued_request()
+
+
+@pytest.mark.parametrize(
+    "overrides",
+    [
+        {"job_id": None},
+        {"job_id": "job_unknown"},
+        {"actor_id": "agnt_someone_else"},
+        {"actor_type": "user"},
+        {"actor_type": "toolkit"},
+    ],
+)
+async def test_a_queued_request_is_refused_unless_it_names_the_actors_running_job(
+    keys: tuple[DecisionSigner, DecisionVerifier], overrides: dict[str, Any]
+) -> None:
+    async with _queued_remote(keys) as (remote, queued):
+        verdict = await remote.authorize(_queued_request(**overrides))
+
+    assert verdict.allowed is False
+    assert verdict.problem is not None
+    assert verdict.problem["status"] == 401
+    assert queued.asked == []
+
+
+async def test_an_actors_authority_crosses_the_wire(
+    keys: tuple[DecisionSigner, DecisionVerifier],
+) -> None:
+    async with _queued_remote(keys) as (remote, queued):
+        live = await remote.authority(
+            actor_id=_AGENT.sub,
+            actor_type="agent",
+            permission="broker:execute",
+            auth_token_sha256="ab" * 32,
+            auth_method="jwt",
+            session_generation=3,
+        )
+        queued.live = ActorAuthority(active=True, holds_permission=False)
+        revoked = await remote.authority(
+            actor_id=_AGENT.sub, actor_type="agent", permission="broker:execute"
+        )
+
+    assert live == ActorAuthority(active=True, holds_permission=True)
+    assert revoked == ActorAuthority(active=True, holds_permission=False)
+    assert queued.authority_asked[0] == {
+        "actor_id": _AGENT.sub,
+        "actor_type": "agent",
+        "permission": "broker:execute",
+        "auth_token_sha256": "ab" * 32,
+        "auth_method": "jwt",
+        "oauth_client_id": None,
+        "oauth_grant_id": None,
+        "session_generation": 3,
+    }
+
+
+async def test_a_queued_delivery_must_name_the_actor_of_a_running_job(
+    keys: tuple[DecisionSigner, DecisionVerifier],
+) -> None:
+    pdp = _ScriptedPdp(keys[0])
+    async with _remote(pdp) as remote:
+        ok = await remote.authorize_delivery(_delivery_request(use_key="job_1"))
+        for bad in (
+            _delivery_request(use_key="job_unknown"),
+            _delivery_request(
+                use_key="job_1", identity=_AGENT.model_copy(update={"sub": "agnt_forged"})
+            ),
+            _delivery_request(
+                use_key="job_1", identity=_AGENT.model_copy(update={"actor_type": ActorType.USER})
+            ),
+        ):
+            with pytest.raises(AgentAuthenticationFailedError):
+                await remote.authorize_delivery(bad)
+
+    assert isinstance(ok, DeliveryDecision)
     assert len(pdp.asked) == 1

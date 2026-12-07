@@ -238,11 +238,18 @@ and a fingerprint of the request (used to tell whether an identical call is
 already waiting); the request's body, headers and cookie never reach the
 service, which stores the sealed copy without reading it.
 
-Limits of this release: the broker still re-checks queued work against the
-databases a decision uses, and a queued call's identity is rebuilt by the
-broker's worker, so a compromised broker is not yet cut off from the policy
-data. Per-surface database roles, moving queued calls into the service, mutual
-TLS and split key custody follow.
+Queued calls are re-authorized by the service as well. When the broker's worker
+runs a job it asks the service the same two questions it would otherwise answer
+itself (may this still run, and is the actor still active), and the service
+only answers for the actor of a job that is running. A queued call asks for its
+credential the same way, and the service checks it against that running job.
+
+Limits of this release: when the service signs a decision it takes the list of
+credentials the agent may use from the broker, which echoes the service's own
+earlier answer, rather than deriving it again. The authentication details a
+queued job carries also come from the broker. The broker still has the
+databases it needs for its own records. Per-surface database roles, mutual TLS
+and split key custody follow.
 
 ### Feeding the encryption key with `material_file` — two worked patterns
 
