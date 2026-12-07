@@ -121,7 +121,7 @@ SCHEMA_HIDDEN_PUBLIC_OPERATIONS: dict[str, str] = {
 
 #: The policy service's only unauthenticated route: its liveness probe. Every
 #: other route authenticates with the internal token.
-_POLICY_PUBLIC_PATHS: frozenset[str] = frozenset({"/health"})
+_POLICY_PUBLIC_PATHS: frozenset[str] = frozenset({"/health", "/ready"})
 
 #: Raw Starlette routes (no FastAPI dependency tree to introspect).
 #: path -> (justification, allowed endpoint types or ``None`` for any).

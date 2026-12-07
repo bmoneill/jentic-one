@@ -10,6 +10,7 @@ upstream and no credential material read.
 
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import ipaddress
 import json
@@ -70,6 +71,7 @@ from tests.integration.broker.test_nested_path_execution import (
     _set_rules,
     seeded_env,  # noqa: F401  (fixture)
 )
+from tests.integration.roles import as_role
 
 pytestmark = pytest.mark.integration
 
@@ -159,8 +161,33 @@ async def _broker(
     *,
     broker_token: str = _TOKEN,
     pinned: DecisionVerifier | None = None,
+    roles: bool = False,
 ) -> AsyncIterator[_Broker]:
-    """The route with a PDP behind it; ``pinned`` overrides the keys the broker trusts."""
+    """The route with a PDP behind it; ``pinned`` overrides the keys the broker trusts.
+
+    With ``roles`` (remote mode), the policy service reads the databases as
+    ``policy_user`` and the broker as ``broker_user``, the roles of a split
+    deployment, instead of both sharing the test's owner roles.
+    """
+    async with contextlib.AsyncExitStack() as stack:
+        policy_ctx, broker_ctx = ctx, ctx
+        if roles:
+            assert mode == "remote"
+            policy_ctx = await stack.enter_async_context(as_role(ctx, "policy_user", ["policy"]))
+            broker_ctx = await stack.enter_async_context(as_role(ctx, "broker_user", ["broker"]))
+        async with _broker_with(ctx, policy_ctx, broker_ctx, mode, broker_token, pinned) as broker:
+            yield broker
+
+
+@asynccontextmanager
+async def _broker_with(
+    ctx: Context,
+    policy_ctx: Context,
+    broker_ctx: Context,
+    mode: str,
+    broker_token: str,
+    pinned: DecisionVerifier | None,
+) -> AsyncIterator[_Broker]:
     upstream: list[httpx.Request] = []
 
     def _upstream(req: httpx.Request) -> httpx.Response:
@@ -172,7 +199,7 @@ async def _broker(
         )
 
     signer, verifier = in_process_decision_keys()
-    components = build_policy_components(ctx, signer)
+    components = build_policy_components(policy_ctx, signer)
     link: _PolicyLink | None = None
     pdp: PolicyDecisionPoint = components.pdp
     clients: list[httpx.AsyncClient] = []
@@ -183,13 +210,13 @@ async def _broker(
         # The service authenticates the agent itself, from a real key in the
         # real tables; the broker holds only what the service told it.
         agent_key = await _seed_agent_key(ctx)
-        tokens = build_token_validation(ctx)
+        tokens = build_token_validation(policy_ctx)
         policy_app = FastAPI()
         policy_app.include_router(decisions.router)
         install_broker_error_handlers(policy_app)
         policy_app.state.policy_pdp = components.pdp
         policy_app.state.policy_token_validator = tokens.validator
-        policy_app.state.policy_max_body_bytes = max_decision_body_bytes(ctx)
+        policy_app.state.policy_max_body_bytes = max_decision_body_bytes(policy_ctx)
         policy_app.state.policy_internal_token = SecretStr(_TOKEN)
         link = _PolicyLink(httpx.ASGITransport(app=policy_app, raise_app_exceptions=False))
         policy_client = httpx.AsyncClient(
@@ -216,9 +243,9 @@ async def _broker(
 
     app = FastAPI()
     install_broker_error_handlers(app)
-    install_broker_registry_resolver(app, ctx)
+    install_broker_registry_resolver(app, broker_ctx)
     app.state.broker_credential_service = CredentialService(
-        ctx, pdp=pdp, verifier=pinned or verifier
+        broker_ctx, pdp=pdp, verifier=pinned or verifier
     )
     public_ip = (ipaddress.ip_address("140.82.121.6"),)
     with patch(
@@ -229,7 +256,9 @@ async def _broker(
 
             @app.api_route("/{upstream_url:path}", methods=["GET", "POST"])
             async def proxy(upstream_url: str, request: Request) -> Response:
-                return await _handle(request, request.method, ctx, identity, pdp, runner, None)
+                return await _handle(
+                    request, request.method, broker_ctx, identity, pdp, runner, None
+                )
 
             transport = httpx.ASGITransport(app=app, raise_app_exceptions=False)
             try:
@@ -568,3 +597,40 @@ async def test_a_credential_the_agent_is_not_bound_to_is_never_released(
                 text("DELETE FROM credentials WHERE id = :id"), {"id": _UNBOUND_ID}
             )
             await session.commit()
+
+
+async def test_the_split_runs_with_each_process_on_its_own_database_role(
+    seeded_env: dict[str, Any],  # noqa: F811
+) -> None:
+    """An allowed call goes through with the policy service connected as ``policy_user``
+    and the broker as ``broker_user``: neither needs a table its role may not read,
+    and a refused call is refused the same way."""
+    ctx: Context = seeded_env["ctx"]
+    async with _broker(ctx, "remote", roles=True) as broker:
+        await _set_rules(ctx, broker.components.rule_evaluator, _ALLOW_READ)
+        allowed = await broker.client.get(_PATH)
+
+        await _set_rules(ctx, broker.components.rule_evaluator, _ALLOW_NOTHING_HERE)
+        refused = await broker.client.get(_PATH)
+
+    assert allowed.status_code == 200, allowed.text
+    assert allowed.json() == {"auth": f"Bearer {_PAT_SECRET}"}
+    assert refused.status_code == 403, refused.text
+
+
+async def test_a_hold_is_filed_by_the_policy_role_alone(
+    seeded_env: dict[str, Any],  # noqa: F811
+) -> None:
+    """Filing a held call (job, approval, event) needs only what ``policy_user`` may write."""
+    ctx: Context = seeded_env["ctx"]
+    await _clear_holds(ctx)
+    try:
+        async with _broker(ctx, "remote", roles=True) as broker:
+            await _set_rules(ctx, broker.components.rule_evaluator, _REQUIRE_APPROVAL)
+
+            response = await broker.client.get(_PATH)
+
+        assert response.status_code == 202, response.text
+        assert broker.upstream == []
+    finally:
+        await _clear_holds(ctx)

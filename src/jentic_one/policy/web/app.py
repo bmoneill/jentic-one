@@ -4,7 +4,7 @@ The ``policy`` surface is the remote policy decision point: it derives what an
 agent may do, selects the credential, applies the rules and signs the decision
 that lets the broker release it. It serves only the internal decision API
 (``/internal/v1/decisions/*``, authenticated by the internal token) and the
-liveness probe, so the process itself is the internal listener: it has no
+liveness and readiness probes, so the process itself is the internal listener: it has no
 route from agents and no path to any upstream. Like the broker it never
 combines with other surfaces (``__main__`` guards against it).
 """
@@ -23,7 +23,7 @@ from jentic_one.broker.core.setup import (
 )
 from jentic_one.broker.repos.job_repo import RunningJobs
 from jentic_one.broker.web.errors import install_broker_error_handlers
-from jentic_one.policy.web.routers import decisions
+from jentic_one.policy.web.routers import decisions, ready
 from jentic_one.shared.context import Context
 from jentic_one.shared.web.app_factory import create_surface_app
 from jentic_one.shared.web.container import AppContainer
@@ -33,6 +33,7 @@ from jentic_one.shared.web.health import make_health_router
 def _routers() -> list[tuple[APIRouter, str, list[str]]]:
     return [
         (make_health_router("policy"), "", ["policy"]),
+        (ready.router, "", ["policy"]),
         (decisions.router, "", ["policy"]),
     ]
 

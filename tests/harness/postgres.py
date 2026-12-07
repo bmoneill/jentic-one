@@ -78,7 +78,9 @@ TEST_ENCRYPTION_KEY = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="
 
 # The server-wide roles every checkout on one server shares, as the init SQL
 # creates them (local-dev passwords).
-ROLES: dict[str, str] = {f"{surface}_user": f"{surface}_pass" for surface in DB_NAMES}
+ROLES: dict[str, str] = {
+    f"{surface}_user": f"{surface}_pass" for surface in (*DB_NAMES, "policy", "broker")
+}
 
 _PG_HOST = "localhost"
 _PG_SUPERUSER = "postgres"
@@ -86,6 +88,7 @@ _PG_SUPERUSER_PASSWORD = "postgres"  # pragma: allowlist secret
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 INIT_SQL = Path("docker") / "local-setup" / "init-schemas.sql"
+GRANTS_SQL = Path("docker") / "local-setup" / "surface-grants.sql"
 MIGRATION_CONFIG = Path("config") / "local.yaml"
 TEMPLATE_PREFIX = "jentic_tpl_"
 TEST_PREFIX = "jentic_test_"
@@ -222,7 +225,7 @@ def template_inputs(root: Path = REPO_ROOT) -> list[Path]:
     Plus the fixture's init SQL, ``alembic.ini`` and ``uv.lock``.
     """
     files = set((root / "src" / "jentic_one").rglob("*.py"))
-    for extra in (Path("alembic.ini"), INIT_SQL, Path("uv.lock")):
+    for extra in (Path("alembic.ini"), INIT_SQL, GRANTS_SQL, Path("uv.lock")):
         if (root / extra).is_file():
             files.add(root / extra)
     return sorted(files)
@@ -407,6 +410,7 @@ async def _ensure_template(conn: AsyncConnection, template: str) -> None:
     await apply_init_sql(template)
     await check_roles(template)
     await asyncio.to_thread(run_migrations, template)
+    await apply_surface_grants(template)
     await _stamp(conn, template, f"template {int(time.time())}")
     await conn.execute(
         text(f'ALTER DATABASE "{template}" WITH IS_TEMPLATE true ALLOW_CONNECTIONS false')
@@ -415,6 +419,15 @@ async def _ensure_template(conn: AsyncConnection, template: str) -> None:
 
 async def apply_init_sql(database: str, root: Path = REPO_ROOT) -> None:
     """Run the fixture's init SQL in *database*, as the Postgres image runs it on first boot."""
+    await _apply_sql(database, root / INIT_SQL)
+
+
+async def apply_surface_grants(database: str, root: Path = REPO_ROOT) -> None:
+    """Run the per-surface table grants in *database*; the tables must exist (migrate first)."""
+    await _apply_sql(database, root / GRANTS_SQL)
+
+
+async def _apply_sql(database: str, path: Path) -> None:
     engine = create_async_engine(get_database_url(_maintenance_config(database)))
     try:
         async with engine.connect() as conn:
@@ -422,8 +435,7 @@ async def apply_init_sql(database: str, root: Path = REPO_ROOT) -> None:
             driver: Any = raw.driver_connection
             # The simple-query protocol: the file holds several statements.
             await driver.execute(
-                "SET client_min_messages TO warning;\n"
-                + (root / INIT_SQL).read_text(encoding="utf-8")
+                "SET client_min_messages TO warning;\n" + path.read_text(encoding="utf-8")
             )
     finally:
         await engine.dispose()

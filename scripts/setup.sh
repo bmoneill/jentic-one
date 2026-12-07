@@ -26,6 +26,7 @@ fi
 
 COMPOSE_FILE="docker/local-setup/docker-compose.yaml"
 INIT_SQL="docker/local-setup/init-schemas.sql"
+GRANTS_SQL="docker/local-setup/surface-grants.sql"
 # The compose project: its container, volume and network. Set
 # JENTIC_FIXTURES_PROJECT (with its own JENTIC_PG_PORT) for a second, separate
 # server; `make stop-fixtures` and `make destroy-fixtures` read it too.
@@ -134,6 +135,11 @@ if ! uv run python -m jentic_one.migrations.run; then
     echo "ERROR: Migrations failed. See output above."
     exit 1
 fi
+
+echo "==> Granting table access to the policy and broker roles..."
+# After the migrations: the tables exist only now. Idempotent, like $INIT_SQL.
+psql_db -v ON_ERROR_STOP=1 -q -c "SET client_min_messages TO warning" -f - < "$GRANTS_SQL"
+echo "    applied ${GRANTS_SQL}"
 
 echo ""
 echo "==> Setup complete. Database endpoint:"

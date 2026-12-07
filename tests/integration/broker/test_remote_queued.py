@@ -17,7 +17,7 @@ import httpx
 import pytest
 from fastapi import FastAPI
 from pydantic import SecretStr
-from sqlalchemy import delete, update
+from sqlalchemy import delete, select, update
 
 from jentic_one.admin.core.schema.agent_credential_bindings import AgentCredentialBinding
 from jentic_one.admin.core.schema.agents import Agent
@@ -47,6 +47,7 @@ from tests.integration.broker.test_queued_execution_authorization import (
     _seed_bound_agent,
     clean_tables,  # noqa: F401  (fixture)
 )
+from tests.integration.roles import as_role
 
 pytestmark = pytest.mark.integration
 
@@ -306,3 +307,59 @@ async def test_a_queued_job_with_the_service_down_runs_nothing(
 
     assert injector.calls == 0
     assert executor.requests == []
+
+
+async def test_the_service_decides_for_a_queued_job_as_the_policy_role(
+    integration_context: Context,
+    clean_tables: None,  # noqa: F811
+    clean_jobs: None,
+) -> None:
+    """The queued checks read only what ``policy_user`` may read: the verdict, the actor
+    read and the running-job check are the same with the service on that role."""
+    ctx = integration_context
+    agent_id, credential_id = await _seed_bound_agent(ctx)
+    job_id = await _running_job(ctx, agent_id)
+    request = replace(_request(agent_id, credential_id), job_id=job_id)
+    local = build_queued_execution_authorizer(ctx)
+    asked: dict[str, Any] = {
+        "actor_type": "agent",
+        "permission": BROKER_EXECUTE_PERMISSION,
+        "auth_token_sha256": "abcd" * 16,
+        "auth_method": "jwt",
+    }
+
+    async with (
+        as_role(ctx, "policy_user", ["policy"]) as policy_ctx,
+        _service(policy_ctx) as remote,
+    ):
+        verdict = await remote.authorize(request)
+        live = await remote.authority(actor_id=agent_id, **asked)
+
+    assert verdict == await local.authorize(request)
+    assert verdict.allowed is True
+    assert (live.active, live.holds_permission) == (True, True)
+
+
+async def test_a_queued_job_runs_with_the_worker_and_the_service_on_their_own_roles(
+    integration_context: Context,
+    clean_tables: None,  # noqa: F811
+    clean_jobs: None,
+) -> None:
+    """The worker claims, runs and records a job as ``broker_user`` while the service
+    decides as ``policy_user``: the split needs nothing beyond what each may touch."""
+    ctx = integration_context
+    agent_id, credential_id = await _seed_bound_agent(ctx)
+    job_id = await _queue_job(ctx, agent_id, credential_id)
+
+    async with (
+        as_role(ctx, "policy_user", ["policy"]) as policy_ctx,
+        as_role(ctx, "broker_user", ["broker"]) as broker_ctx,
+        _service(policy_ctx) as remote,
+    ):
+        executor, injector = await _tick_through_the_service(broker_ctx, remote)
+
+    assert injector.calls == 1
+    assert len(executor.requests) == 1
+    async with ctx.admin_db.session() as session:
+        status = (await session.execute(select(Job.status).where(Job.id == job_id))).scalar_one()
+    assert status == JobStatus.COMPLETED

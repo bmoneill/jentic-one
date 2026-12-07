@@ -27,6 +27,16 @@ BEGIN
     IF NOT EXISTS (SELECT FROM pg_roles WHERE rolname = 'admin_user') THEN
         CREATE ROLE admin_user LOGIN PASSWORD 'admin_pass';
     END IF;
+    -- The split deployment's two processes: the policy service (decides, reads
+    -- no credential material) and the broker (delivers, reads no policy rules).
+    -- They own nothing; surface-grants.sql gives them table access after the
+    -- migrations have created the tables.
+    IF NOT EXISTS (SELECT FROM pg_roles WHERE rolname = 'policy_user') THEN
+        CREATE ROLE policy_user LOGIN PASSWORD 'policy_pass'; -- pragma: allowlist secret
+    END IF;
+    IF NOT EXISTS (SELECT FROM pg_roles WHERE rolname = 'broker_user') THEN
+        CREATE ROLE broker_user LOGIN PASSWORD 'broker_pass'; -- pragma: allowlist secret
+    END IF;
 END
 $$;
 
@@ -34,6 +44,8 @@ $$;
 GRANT USAGE, CREATE ON SCHEMA registry TO registry_user;
 GRANT USAGE, CREATE ON SCHEMA control TO control_user;
 GRANT USAGE, CREATE ON SCHEMA admin TO admin_user;
+
+GRANT USAGE ON SCHEMA registry, control, admin TO policy_user, broker_user;
 
 -- Default privileges so tables/sequences/types created by each role are
 -- fully accessible to that role (needed for Alembic migrations).

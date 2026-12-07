@@ -33,6 +33,7 @@ from jentic_one.shared.config import (
 )
 from jentic_one.shared.models import ActorType
 from jentic_one.shared.schemas import APIReference
+from tests.harness.postgres import ROLES
 
 pytestmark = pytest.mark.integration
 
@@ -67,6 +68,9 @@ async def test_the_policy_surface_decides_over_its_internal_api(
         transport = httpx.ASGITransport(app=app, raise_app_exceptions=False)
         async with httpx.AsyncClient(transport=transport, base_url="http://policy") as client:
             assert (await client.get("/health")).json()["surface"] == "policy"
+            # Ready means it can read the data it decides from, with no token needed.
+            ready = await client.get("/ready")
+            assert (ready.status_code, ready.json()) == (200, {"status": "ready"})
 
             # No token, wrong token: nothing is decided.
             body = {"identity": {"sub": "agnt_x"}}
@@ -160,3 +164,35 @@ async def test_a_broker_using_the_policy_service_holds_no_token_validators_of_it
     assert invalidator.api_key is None
     assert invalidator.actor_status is None
     assert invalidator.opaque is validator
+
+
+async def test_the_policy_surface_is_not_ready_when_it_cannot_read_its_data(
+    integration_config: AppConfig,
+) -> None:
+    """Started as a role that may not read the agents table (the broker's), it is alive
+    but not ready, and says which database it cannot read."""
+    if integration_config.databases.admin.backend != "postgres":
+        pytest.skip("database roles exist only on Postgres")
+    config = _policy_config(integration_config)
+    databases = config.databases.model_copy(
+        update={
+            name: getattr(config.databases, name).model_copy(
+                update={"user": "broker_user", "password": SecretStr(ROLES["broker_user"])}
+            )
+            for name in ("registry", "admin", "control")
+        }
+    )
+    ctx = build_context(config.model_copy(update={"databases": databases}), ["policy"])
+    app = build_app(ctx, ["policy"])
+
+    async with app.router.lifespan_context(app):
+        transport = httpx.ASGITransport(app=app, raise_app_exceptions=False)
+        async with httpx.AsyncClient(transport=transport, base_url="http://policy") as client:
+            ready = await client.get("/ready")
+
+            assert (ready.status_code, ready.json()) == (
+                503,
+                {"status": "unready", "reason": "admin_database"},
+            )
+            # Alive, though: liveness never depends on the databases.
+            assert (await client.get("/health")).status_code == 200

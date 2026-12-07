@@ -32,6 +32,7 @@ def _tree(root: Path) -> Path:
     (root / "uv.lock").write_text("version = 1\n")
     (root / "docker" / "local-setup").mkdir(parents=True)
     (root / "docker" / "local-setup" / "init-schemas.sql").write_text("CREATE ROLE x;\n")
+    (root / "docker" / "local-setup" / "surface-grants.sql").write_text("GRANT SELECT ON x TO y;\n")
     (root / "config").mkdir()
     (root / "config" / "local.yaml").write_text(
         "databases:\n  admin:\n    name: jentic\n    schema_name: admin\nruntime:\n  debug: true\n"
@@ -50,6 +51,7 @@ def _tree(root: Path) -> Path:
         "alembic.ini",
         "uv.lock",
         "docker/local-setup/init-schemas.sql",
+        "docker/local-setup/surface-grants.sql",
     ],
 )
 def test_the_key_changes_with_every_input(tmp_path: Path, changed: str) -> None:

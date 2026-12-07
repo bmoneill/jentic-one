@@ -250,9 +250,36 @@ It does not take the broker's word for it, so a broker that asks for a
 credential the agent was never bound to is refused, and nothing is signed,
 spent or recorded. A binding that has ended is held for renewal instead.
 
+The service reports `GET /ready` beside `/health`: `/health` says the process
+is alive, `/ready` answers `200` only when it can read the agents, the
+permission rules and the catalog, and `503` (naming the database) when it
+cannot, so an orchestrator can take it out of rotation.
+
+#### Database roles
+
+Splitting the processes only keeps a secret from the policy service if the
+database enforces it. Give each process its own role, and grant each only what
+it needs. `docker/local-setup/surface-grants.sql` does this for the local
+fixture and is the reference for any other target (apply the same statements
+with your own role names, after the migrations have created the tables):
+
+| | `policy_user` (policy service) | `broker_user` (broker) |
+|---|---|---|
+| Credential material (stored keys, passwords, tokens, client secrets) | no access | read; update OAuth tokens it refreshes |
+| Credential metadata (name, API, state) | read | read |
+| Permission rules and rule sets | read | no access |
+| Agent bindings | read; update only the use count and idle clock | no access |
+| Token, agent, user and grant tables | read | no access |
+| Jobs, held calls, events | insert; read jobs to check a queued call | read, insert and update jobs and results; insert events and execution records |
+| API catalog | read | read |
+
+A table added later is closed to both roles until it is granted. Roles exist
+only on PostgreSQL: with SQLite, `policy.mode: remote` and the `policy` surface
+are refused at startup, and in-process mode separates the two by code only.
+
 Limits of this release: the authentication details a queued job carries come
 from the broker. The broker still has the databases it needs for its own
-records. Per-surface database roles, mutual TLS and split key custody follow.
+records. Mutual TLS and split key custody follow.
 
 ### Feeding the encryption key with `material_file` — two worked patterns
 
