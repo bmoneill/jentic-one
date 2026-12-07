@@ -195,7 +195,13 @@ async def _broker_with(
         return httpx.Response(
             200,
             headers={"content-type": "application/json"},
-            content=json.dumps({"auth": req.headers.get("authorization")}).encode(),
+            content=json.dumps(
+                {
+                    "forwarded_url": str(req.url),
+                    "raw_path": req.url.raw_path.decode("ascii"),
+                    "auth": req.headers.get("authorization"),
+                }
+            ).encode(),
         )
 
     signer, verifier = in_process_decision_keys()
@@ -294,7 +300,7 @@ async def test_an_allowed_call_is_injected_and_forwarded(
         response = await broker.client.get(_PATH)
 
     assert response.status_code == 200, response.text
-    assert response.json() == {"auth": f"Bearer {_PAT_SECRET}"}
+    assert response.json()["auth"] == f"Bearer {_PAT_SECRET}"
     assert len(broker.upstream) == 1
     if mode == "remote":
         assert broker.link is not None
@@ -614,7 +620,7 @@ async def test_the_split_runs_with_each_process_on_its_own_database_role(
         refused = await broker.client.get(_PATH)
 
     assert allowed.status_code == 200, allowed.text
-    assert allowed.json() == {"auth": f"Bearer {_PAT_SECRET}"}
+    assert allowed.json()["auth"] == f"Bearer {_PAT_SECRET}"
     assert refused.status_code == 403, refused.text
 
 

@@ -242,6 +242,12 @@ async def _wipe_all(ctx: Context) -> None:
         await session.commit()
 
 
+@pytest.fixture(params=["in_process", "remote"])
+def pdp_mode(request: pytest.FixtureRequest) -> str:
+    """Where the broker's policy decision is made, for the scenarios that run in both."""
+    return str(request.param)
+
+
 @pytest.fixture()
 async def seeded_env(integration_context: Context) -> AsyncGenerator[dict[str, Any], None]:
     """Ingest + promote GitHub-shaped spec and seed bound agent + credential."""
@@ -360,9 +366,21 @@ async def _set_rules(
 
 @asynccontextmanager
 async def _broker_client(
-    ctx: Context,
+    ctx: Context, mode: str = "in_process"
 ) -> AsyncIterator[tuple[httpx.AsyncClient, AgentRuleEvaluator, list[httpx.Request]]]:
-    """Mount real broker ``_handle`` with MockTransport recording forwarded upstream requests."""
+    """Mount real broker ``_handle`` with MockTransport recording forwarded upstream requests.
+
+    ``mode="remote"`` puts the policy decision behind the ``policy`` service's wire
+    (see ``test_remote_pdp_modes``) instead of deciding in-process; the route, the
+    rules and the assertions are the same.
+    """
+    if mode == "remote":
+        # Imported here: the harness imports this module's fixtures and constants.
+        from tests.integration.broker.test_remote_pdp_modes import _broker
+
+        async with _broker(ctx, "remote") as remote:
+            yield remote.client, remote.components.rule_evaluator, remote.upstream
+        return
     captured: list[httpx.Request] = []
 
     def _mock_upstream(req: httpx.Request) -> httpx.Response:
@@ -563,7 +581,7 @@ async def test_precedence_rfc6570_and_ambiguity_on_real_db(seeded_env: dict[str,
 
 @pytest.mark.asyncio
 async def test_end_to_end_broker_execution_rules_and_permissions_test(
-    seeded_env: dict[str, Any],
+    seeded_env: dict[str, Any], pdp_mode: str
 ) -> None:
     """End-to-end nested URL through discovery, rules, broker, and ``permissions:test``."""
     ctx: Context = seeded_env["ctx"]
@@ -605,7 +623,7 @@ async def test_end_to_end_broker_execution_rules_and_permissions_test(
                 transport=httpx.ASGITransport(app=ctrl_app, raise_app_exceptions=False),
                 base_url="http://control",
             ) as ctrl_client,
-            _broker_client(ctx) as (broker, evaluator, captured),
+            _broker_client(ctx, pdp_mode) as (broker, evaluator, captured),
         ):
             # 1. Prefix rule with template placeholders allows nested path.
             await _set_rules(
@@ -719,13 +737,13 @@ async def test_end_to_end_broker_execution_rules_and_permissions_test(
 
 @pytest.mark.asyncio
 async def test_encoded_slashes_and_traversal_safety_end_to_end(
-    seeded_env: dict[str, Any],
+    seeded_env: dict[str, Any], pdp_mode: str
 ) -> None:
     """Encoded slashes stay encoded and traversal inputs cannot bypass path rules."""
     ctx: Context = seeded_env["ctx"]
     control_svc = ControlCredentialService(ctx)
 
-    async with _broker_client(ctx) as (broker, evaluator, captured):
+    async with _broker_client(ctx, pdp_mode) as (broker, evaluator, captured):
         # Allow files under ``.../contents/docs/`` (trailing slash), deny ``.../docs/secret``.
         await _set_rules(
             ctx,
