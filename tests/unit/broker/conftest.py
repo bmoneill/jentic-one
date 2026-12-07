@@ -38,3 +38,20 @@ def decision_issued_audit() -> Iterator[AsyncMock]:
         return_value="evt_decision",
     ) as spy:
         yield spy
+
+
+@pytest.fixture(autouse=True)
+def delivery_binding_check() -> Iterator[AsyncMock]:
+    """Stand in for the PDP's re-derivation of the agent's bindings at delivery.
+
+    Unit tests drive delivery with a mock ``Context`` and a selected
+    credential, so the derivation (admin and control queries) has nothing to
+    read. The check itself is pinned in ``test_policy_decision_point.py`` with a
+    fake deriver and against real databases by the broker integration tests.
+    """
+    with patch(
+        "jentic_one.broker.services.policy.pdp.InProcessPdp._check_binding",
+        new_callable=AsyncMock,
+        return_value=None,
+    ) as spy:
+        yield spy

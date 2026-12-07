@@ -35,6 +35,7 @@ from jentic_one.shared.crypto.contexts import (
 from jentic_one.shared.db.session import DatabaseSession
 from jentic_one.shared.models import ActorType, StoredCredentialType
 from jentic_one.shared.schemas import APIReference
+from tests.integration.broker.bindings import bind_agent, unbind_agent
 
 pytestmark = pytest.mark.integration
 
@@ -51,7 +52,11 @@ _IDENTITY = Identity(
 
 
 @pytest.fixture()
-async def clean_credentials(control_db: DatabaseSession) -> AsyncGenerator[None, None]:
+async def clean_credentials(
+    control_db: DatabaseSession, integration_context: Context
+) -> AsyncGenerator[None, None]:
+    ctx = integration_context
+
     async def _truncate() -> None:
         async with control_db.session() as session:
             await session.execute(delete(OAuthToken))
@@ -62,6 +67,7 @@ async def clean_credentials(control_db: DatabaseSession) -> AsyncGenerator[None,
     await _truncate()
     yield
     await _truncate()
+    await unbind_agent(ctx, _IDENTITY.sub)
 
 
 async def _seed_api_key(
@@ -91,6 +97,7 @@ async def _seed_api_key(
             )
         )
         await session.commit()
+    await bind_agent(ctx, _IDENTITY.sub, cred_id)
 
 
 async def test_inject_api_key_header_end_to_end(

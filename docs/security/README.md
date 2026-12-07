@@ -244,12 +244,15 @@ itself (may this still run, and is the actor still active), and the service
 only answers for the actor of a job that is running. A queued call asks for its
 credential the same way, and the service checks it against that running job.
 
-Limits of this release: when the service signs a decision it takes the list of
-credentials the agent may use from the broker, which echoes the service's own
-earlier answer, rather than deriving it again. The authentication details a
-queued job carries also come from the broker. The broker still has the
-databases it needs for its own records. Per-surface database roles, mutual TLS
-and split key custody follow.
+Before the service signs a decision to release a credential it works out
+again, from its own databases, whether the agent is bound to that credential.
+It does not take the broker's word for it, so a broker that asks for a
+credential the agent was never bound to is refused, and nothing is signed,
+spent or recorded. A binding that has ended is held for renewal instead.
+
+Limits of this release: the authentication details a queued job carries come
+from the broker. The broker still has the databases it needs for its own
+records. Per-surface database roles, mutual TLS and split key custody follow.
 
 ### Feeding the encryption key with `material_file` — two worked patterns
 

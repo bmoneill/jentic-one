@@ -31,7 +31,9 @@ from jentic_one.broker.adapters.runners.http import HttpRunner
 from jentic_one.broker.core.delivery_decision import (
     DecisionVerifier,
     in_process_decision_keys,
+    nonce_binding,
 )
+from jentic_one.broker.core.errors import CredentialNotProvisionedError
 from jentic_one.broker.core.setup import (
     PolicyComponents,
     TokenValidation,
@@ -39,18 +41,31 @@ from jentic_one.broker.core.setup import (
     build_token_validation,
 )
 from jentic_one.broker.services.credentials.orchestrator import CredentialService
-from jentic_one.broker.services.policy.pdp import PolicyDecisionPoint
+from jentic_one.broker.services.policy.pdp import (
+    DeliveryDecision,
+    DeliveryRequest,
+    PolicyDecisionPoint,
+)
 from jentic_one.broker.web.errors import install_broker_error_handlers
 from jentic_one.broker.web.routers.execute import _handle
+from jentic_one.control.core.schema.credentials import Credential
 from jentic_one.policy.web.app import max_decision_body_bytes
 from jentic_one.policy.web.routers import decisions
 from jentic_one.shared.auth.api_key_resolver import AGENT_API_KEY_PREFIX
+from jentic_one.shared.auth.identity import Identity
 from jentic_one.shared.context import Context
+from jentic_one.shared.models.credentials import StoredCredentialType
+from jentic_one.shared.schemas import APIReference
 from jentic_one.wiring import install_broker_registry_resolver
 from tests.integration.broker.test_nested_path_execution import (
     _AGENT_ID,
+    _API_NAME,
+    _API_VERSION,
+    _CRED_ID,
     _HOST,
+    _OWNER_ID,
     _PAT_SECRET,
+    _VENDOR,
     _agent_identity,
     _set_rules,
     seeded_env,  # noqa: F401  (fixture)
@@ -100,6 +115,9 @@ class _Broker:
     #: Remote mode only: the agent's key, and the service's token caches.
     agent_key: str | None = None
     tokens: TokenValidation | None = None
+    #: What the route asks for decisions, and who it asks as.
+    pdp: PolicyDecisionPoint | None = None
+    identity: Identity | None = None
 
 
 @pytest.fixture(params=["in_process", "remote"])
@@ -218,7 +236,17 @@ async def _broker(
                 async with httpx.AsyncClient(
                     transport=transport, base_url="http://broker"
                 ) as client:
-                    yield _Broker(client, upstream, components, link, {}, agent_key, tokens)
+                    yield _Broker(
+                        client,
+                        upstream,
+                        components,
+                        link,
+                        {},
+                        agent_key,
+                        tokens,
+                        pdp=pdp,
+                        identity=identity,
+                    )
             finally:
                 for extra in clients:
                     await extra.aclose()
@@ -463,3 +491,80 @@ async def test_an_identical_call_joins_the_hold_the_service_already_filed(
         assert count == 2
     finally:
         await _clear_holds(ctx)
+
+
+_API = APIReference(vendor=_VENDOR, name=_API_NAME, version=_API_VERSION)
+_UNBOUND_ID = "cred_remote701_unbound"
+
+
+async def _seed_unbound_credential(ctx: Context) -> None:
+    """A credential covering the same API that the agent was never bound to."""
+    async with ctx.control_db.session() as session:
+        session.add(
+            Credential(
+                id=_UNBOUND_ID,
+                type=StoredCredentialType.API_KEY,
+                name="someone-elses-pat",
+                api_vendor=_VENDOR,
+                api_name=_API_NAME,
+                api_version=_API_VERSION,
+                active=True,
+                state="connected",
+                created_by=_OWNER_ID,
+            )
+        )
+        await session.commit()
+
+
+async def _issued_decisions(ctx: Context) -> int:
+    async with ctx.admin_db.session() as session:
+        rows = (
+            await session.execute(
+                text("SELECT id FROM events WHERE type = 'policy.decision_issued'")
+            )
+        ).all()
+    return len(rows)
+
+
+async def test_a_credential_the_agent_is_not_bound_to_is_never_released(
+    seeded_env: dict[str, Any],  # noqa: F811
+    mode: str,
+) -> None:
+    """Delivery does not take the caller's word for what the agent may use: the
+    service derives the agent's bindings itself, so asking for a credential the
+    agent was never bound to is refused and signs, spends and audits nothing, in
+    both modes. The bound credential is released."""
+    ctx: Context = seeded_env["ctx"]
+    await _seed_unbound_credential(ctx)
+    try:
+        async with _broker(ctx, mode) as broker:
+            assert broker.pdp is not None and broker.identity is not None
+            before = await _issued_decisions(ctx)
+
+            with pytest.raises(CredentialNotProvisionedError):
+                await broker.pdp.authorize_delivery(
+                    DeliveryRequest(
+                        identity=broker.identity,
+                        api=_API,
+                        credential_id=_UNBOUND_ID,
+                        binding=nonce_binding(b"n" * 32),
+                    )
+                )
+            assert await _issued_decisions(ctx) == before
+
+            released = await broker.pdp.authorize_delivery(
+                DeliveryRequest(
+                    identity=broker.identity,
+                    api=_API,
+                    credential_id=_CRED_ID,
+                    binding=nonce_binding(b"n" * 32),
+                )
+            )
+            assert isinstance(released, DeliveryDecision)
+            assert await _issued_decisions(ctx) == before + 1
+    finally:
+        async with ctx.control_db.session() as session:
+            await session.execute(
+                text("DELETE FROM credentials WHERE id = :id"), {"id": _UNBOUND_ID}
+            )
+            await session.commit()

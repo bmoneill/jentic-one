@@ -219,7 +219,6 @@ class CredentialService:
             api=api,
             credential_id=handle.credential_id,
             binding=nonce_binding(nonce),
-            allowed_credential_ids=allowed_credential_ids,
             use_key=use_key,
             trace_id=trace_id,
             request=digest,

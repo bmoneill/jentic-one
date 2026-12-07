@@ -30,7 +30,7 @@ know is treated as no decision rather than guessed at.
 from __future__ import annotations
 
 import inspect
-from collections.abc import Collection, Mapping
+from collections.abc import Mapping
 from datetime import datetime
 from typing import Any, Literal
 
@@ -234,9 +234,8 @@ class DeliveryRequestBody(BaseModel):
     """A :class:`DeliveryRequest` on the wire; ``deadline_s`` is the caller's remaining budget.
 
     ``agent_credential`` is as on :class:`ExecutionRequest`. Only queued work
-    (``use_key`` set) has none: a job outlives the request's bearer, so its
-    identity is rebuilt by the broker's worker until ``kind: queued`` moves
-    that behind the service too.
+    (``use_key`` set) has none: a job outlives the request's bearer, so the
+    service checks the identity against the running job it names instead.
     """
 
     identity: Identity
@@ -244,7 +243,6 @@ class DeliveryRequestBody(BaseModel):
     api: APIReference
     credential_id: str
     binding: str
-    allowed_credential_ids: list[str] | None = None
     use_key: str | None = None
     trace_id: str | None = None
     credential_owner: str | None = None
@@ -259,14 +257,12 @@ class DeliveryRequestBody(BaseModel):
         deadline_s: float | None,
         agent_credential: str | None = None,
     ) -> DeliveryRequestBody:
-        allowed: Collection[str] | None = request.allowed_credential_ids
         return cls(
             identity=request.identity,
             agent_credential=agent_credential,
             api=request.api,
             credential_id=request.credential_id,
             binding=request.binding,
-            allowed_credential_ids=None if allowed is None else sorted(allowed),
             use_key=request.use_key,
             trace_id=request.trace_id,
             credential_owner=request.credential_owner,
@@ -280,7 +276,6 @@ class DeliveryRequestBody(BaseModel):
             api=self.api,
             credential_id=self.credential_id,
             binding=self.binding,
-            allowed_credential_ids=self.allowed_credential_ids,
             use_key=self.use_key,
             trace_id=self.trace_id,
             credential_owner=self.credential_owner,

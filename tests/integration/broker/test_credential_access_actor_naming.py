@@ -67,6 +67,9 @@ async def seeded_agent_and_credential(
             await session.execute(
                 text("DELETE FROM agent_credentials WHERE agent_id = :id"), {"id": _AGENT}
             )
+            await session.execute(
+                text("DELETE FROM agent_credential_bindings WHERE agent_id = :id"), {"id": _AGENT}
+            )
             await session.execute(text("DELETE FROM agents WHERE id = :id"), {"id": _AGENT})
             await session.execute(text("DELETE FROM users WHERE id = :id"), {"id": _OWNER})
             await session.commit()
@@ -134,6 +137,17 @@ async def seeded_agent_and_credential(
                 location="header",
                 field_name="X-Api-Key",
             )
+        )
+        await session.commit()
+
+    # The agent is bound to the credential it uses: delivery releases nothing else.
+    async with integration_context.admin_db.session() as session:
+        await session.execute(
+            text(
+                "INSERT INTO agent_credential_bindings (agent_id, credential_id, created_by) "
+                "VALUES (:agent_id, :credential_id, 'system:test')"
+            ),
+            {"agent_id": _AGENT, "credential_id": _CREDENTIAL_ID},
         )
         await session.commit()
 

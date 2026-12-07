@@ -14,9 +14,9 @@ on where the decision was made.
 from __future__ import annotations
 
 import math
-from collections.abc import Collection, Mapping
+from collections.abc import Mapping
 from dataclasses import dataclass
-from typing import Protocol, runtime_checkable
+from typing import NoReturn, Protocol, runtime_checkable
 
 from jentic_one.broker.core.delivery_decision import (
     DecisionSigner,
@@ -24,12 +24,14 @@ from jentic_one.broker.core.delivery_decision import (
     in_process_decision_keys,
 )
 from jentic_one.broker.core.errors import CredentialBindingExpiredError
+from jentic_one.broker.repos.credential_binding_resolver import CredentialBindingResolver
 from jentic_one.broker.services.credentials.errors import CredentialNotProvisionedError
 from jentic_one.broker.services.policy.authorization import (
     ExecutionAuthorization,
     authorize_execution,
 )
 from jentic_one.broker.services.policy.binding_use import BindingUseSpender, uses_exhausted_denial
+from jentic_one.broker.services.policy.failures import CredentialFailureMapper
 from jentic_one.broker.services.policy.holds import FiledHold, HoldFiling, file_held_call
 from jentic_one.shared.auth.identity import Identity
 from jentic_one.shared.broker.protocols import (
@@ -47,9 +49,10 @@ class DeliveryRequest:
     """What credential delivery asks the PDP to approve: one credential, one call.
 
     ``credential_id`` comes from a selection the PDP made (or, for queued
-    work, re-made) for this call; ``allowed_credential_ids`` is the injection
-    boundary it derived. ``use_key`` names the unit of work a queued call
-    belongs to, so its retries are charged once. ``binding`` is the hash of a
+    work, re-made) for this call. The PDP does not take the caller's word that
+    the agent may use it: it derives the agent's bindings itself. ``use_key``
+    names the unit of work a queued call belongs to, so its retries are
+    charged once. ``binding`` is the hash of a
     nonce delivery minted for this call; the decision carries it back as
     ``cnf``, so it is good for this call only. ``request`` is the upstream
     request about to be sent; the decision is bound to it, and to the agent
@@ -60,7 +63,6 @@ class DeliveryRequest:
     api: APIReference
     credential_id: str
     binding: str
-    allowed_credential_ids: Collection[str] | None = None
     use_key: str | None = None
     trace_id: str | None = None
     request: RequestDigest | None = None
@@ -150,8 +152,11 @@ class PolicyDecisionPoint(DeliveryAuthorizer, Protocol):
     async def authorize_delivery(self, request: DeliveryRequest) -> DeliveryDecision | RenewalHold:
         """Approve delivering ``request.credential_id`` for this call, or say why not.
 
-        A credential outside ``request.allowed_credential_ids`` is refused with
-        ``CredentialNotProvisionedError``, as if selection had found none.
+        The PDP derives the agent's bindings for the API itself, and a
+        credential the agent is not currently bound to is refused with
+        ``CredentialNotProvisionedError``, as if selection had found none;
+        nothing the caller says about its bindings is taken on trust. A
+        binding that has ended returns a :class:`RenewalHold`.
 
         Approving signs a decision bound to ``request.binding`` and spends one
         use of the agent's binding. A binding whose uses ran out meanwhile (the
@@ -188,8 +193,8 @@ class InProcessPdp:
     ) -> None:
         self._ctx = ctx
         self._signer = signer
-        # Only needed to authorize executions; a PDP built to release
-        # credentials alone (delivery's default) has neither.
+        # Delivery re-derives the agent's bindings, so every PDP can; one built
+        # without a deriver reads the databases directly, uncached.
         self._deriver = credential_deriver
         self._rules = agent_rule_evaluator
 
@@ -228,8 +233,8 @@ class InProcessPdp:
         operation_path: str | None = None,
         spec_operation_id: str | None = None,
     ) -> ExecutionAuthorization:
-        if self._deriver is None or self._rules is None:
-            raise RuntimeError("this PDP was built without a credential deriver and rule evaluator")
+        if self._rules is None:
+            raise RuntimeError("this PDP was built without a rule evaluator")
         return await authorize_execution(
             ctx=self._ctx,
             identity=identity,
@@ -238,7 +243,7 @@ class InProcessPdp:
             method=method,
             path=path,
             instance=instance,
-            credential_deriver=self._deriver,
+            credential_deriver=self._bindings(),
             agent_rule_evaluator=self._rules,
             credential_name=credential_name,
             credential_id=credential_id,
@@ -253,14 +258,46 @@ class InProcessPdp:
     async def file_hold(self, filing: HoldFiling) -> FiledHold:
         return await file_held_call(self._ctx, filing)
 
-    async def authorize_delivery(self, request: DeliveryRequest) -> DeliveryDecision | RenewalHold:
-        allowed = request.allowed_credential_ids
-        if allowed is not None and request.credential_id not in set(allowed):
-            # Selection never yields a credential outside the boundary it was
-            # given; a request naming one did not come from a selection. Refuse
-            # it as unprovisioned, before any use is spent.
-            api = request.api
+    def _bindings(self) -> CredentialDeriverProtocol:
+        return self._deriver or CredentialBindingResolver(self._ctx.admin_db, self._ctx.control_db)
+
+    async def _check_binding(self, request: DeliveryRequest) -> RenewalHold | None:
+        """Refuse a credential the agent is not bound to; hold a call whose binding has ended.
+
+        This is the boundary delivery stays inside, derived here from the
+        databases rather than echoed from the execution decision, so a caller
+        cannot ask for a credential the agent was never bound to.
+        """
+        api = request.api
+        derivation = await self._bindings().derive_credentials(
+            agent_id=request.identity.sub, vendor=api.vendor, name=api.name, version=api.version
+        )
+        if any(c.credential_id == request.credential_id for c in derivation.credentials):
+            return None
+        ended = next(
+            (
+                e
+                for e in derivation.ended_bindings
+                if e.active and e.credential_id == request.credential_id
+            ),
+            None,
+        )
+        if ended is not None:
+            return RenewalHold(api=api, credential_id=ended.credential_id, holds=ended.holds)
+
+        async def not_provisioned() -> NoReturn:
             raise CredentialNotProvisionedError(api.vendor, api.name, api.version)
+
+        # The same 424 (and audit event) the broker renders for any unprovisioned
+        # call, built here so it travels as a decision outcome rather than as a failure.
+        return await CredentialFailureMapper(self._ctx).run(
+            api, request.identity, not_provisioned, allowed_credential_ids=None
+        )
+
+    async def authorize_delivery(self, request: DeliveryRequest) -> DeliveryDecision | RenewalHold:
+        hold = await self._check_binding(request)
+        if hold is not None:
+            return hold
         try:
             await BindingUseSpender(self._ctx).spend(
                 identity=request.identity,

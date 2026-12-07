@@ -61,6 +61,7 @@ from jentic_one.shared.models import ActorType, ExecutionStatus, StoredCredentia
 from jentic_one.shared.resilience import CircuitBreaker
 from jentic_one.shared.schemas import APIReference, OperationInfo
 from jentic_one.shared.state.backend import MemoryStateBackend
+from tests.integration.broker.bindings import bind_agent, unbind_agent
 
 pytestmark = pytest.mark.integration
 
@@ -187,7 +188,9 @@ async def seeded_credential(ctx: Context) -> AsyncGenerator[None, None]:
                 field_name="X-Api-Key",
             )
         )
+    await bind_agent(ctx, _AGENT, _CRED_ID)
     yield
+    await unbind_agent(ctx, _AGENT)
     await _cleanup()
 
 

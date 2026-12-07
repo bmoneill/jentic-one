@@ -28,9 +28,6 @@ from jentic_one.broker.core.errors import (
     CredentialNotProvisionedError,
     DeliveryDecisionRejectedError,
 )
-from jentic_one.broker.services.credentials.errors import (
-    CredentialNotProvisionedError as NotProvisioned,
-)
 from jentic_one.broker.services.credentials.orchestrator import CredentialService
 from jentic_one.broker.services.policy import (
     DeliveryDecision,
@@ -42,7 +39,12 @@ from jentic_one.broker.services.policy import (
 from jentic_one.broker.services.policy.binding_use import uses_exhausted_denial
 from jentic_one.broker.services.policy.handle import CredentialHandle
 from jentic_one.shared.auth.identity import Identity
-from jentic_one.shared.broker.protocols import ConnectableRegistration
+from jentic_one.shared.broker.protocols import (
+    BoundCredential,
+    ConnectableRegistration,
+    CredentialDerivation,
+    EndedBinding,
+)
 from jentic_one.shared.config import VendorRegistryConfig
 from jentic_one.shared.deadline import bind_request_deadline
 from jentic_one.shared.models import ActorType
@@ -64,6 +66,11 @@ _HANDLE = CredentialHandle(
     stored_type=StoredCredentialType.API_KEY,
     provider="stripe",
 )
+
+
+@pytest.fixture(autouse=True)
+def delivery_binding_check() -> None:
+    """These tests run the PDP's real binding check (with a fake deriver), not the stub."""
 
 
 class _RefusedError(Exception):
@@ -108,6 +115,30 @@ class _RecordingPdp:
         )
 
 
+class _Deriver:
+    """The agent's bindings as the PDP derives them (the real queries run in integration)."""
+
+    def __init__(self, *bound: str, ended: tuple[EndedBinding, ...] = ()) -> None:
+        self.derivation = CredentialDerivation(
+            credentials=tuple(BoundCredential(credential_id=c, rule_set_id=None) for c in bound),
+            agent_bound_any=bool(bound) or bool(ended),
+            api_served=True,
+            identity_mismatch=None,
+            ended_bindings=ended,
+        )
+        self.asked: list[tuple[str, str, str, str]] = []
+
+    async def derive_credentials(
+        self, *, agent_id: str, vendor: str, name: str, version: str
+    ) -> CredentialDerivation:
+        self.asked.append((agent_id, vendor, name, version))
+        return self.derivation
+
+
+def _pdp(signer: DecisionSigner, *bound: str, ended: tuple[EndedBinding, ...] = ()) -> InProcessPdp:
+    return InProcessPdp(MagicMock(), signer, credential_deriver=_Deriver(*bound, ended=ended))
+
+
 def _ctx() -> MagicMock:
     ctx = MagicMock()
     ctx.config.vendors = VendorRegistryConfig()
@@ -124,6 +155,14 @@ def _resolver(monkeypatch: pytest.MonkeyPatch) -> MagicMock:
         lambda ctx: resolver,
     )
     return resolver
+
+
+def _no_connect_guidance(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The 424 looks for an open connect session and a connect target; there are none."""
+    for name in ("open_session_provisioning_url", "resolve_connect_target"):
+        monkeypatch.setattr(
+            f"jentic_one.broker.services.policy.failures.{name}", AsyncMock(return_value=None)
+        )
 
 
 def _spend(monkeypatch: pytest.MonkeyPatch) -> AsyncMock:
@@ -198,7 +237,6 @@ async def test_the_pdp_is_asked_about_the_selected_credential_for_this_call(
     assert request.identity is _IDENTITY
     assert request.api == _API
     assert request.credential_id == "cred_abc"
-    assert set(request.allowed_credential_ids or ()) == {"cred_abc"}
     assert request.use_key == "job_1"
     assert request.trace_id == "trace_1"
     # Delivery loads exactly the released credential, within the same boundary.
@@ -279,9 +317,16 @@ async def test_the_in_process_pdp_releases_end_to_end(monkeypatch: pytest.Monkey
     resolver = _resolver(monkeypatch)
     spend = _spend(monkeypatch)
 
+    signer, verifier = in_process_decision_keys()
+
     with pytest.raises(_LoadedError):
         await _inject(
-            CredentialService(_ctx(), connect_registrations=_NoRegistrations()),
+            CredentialService(
+                _ctx(),
+                connect_registrations=_NoRegistrations(),
+                pdp=_pdp(signer, "cred_abc"),
+                verifier=verifier,
+            ),
             use_key="job_1",
         )
 
@@ -298,16 +343,17 @@ async def test_the_in_process_pdp_spends_one_use_and_signs(
     spend = _spend(monkeypatch)
     signer, verifier = in_process_decision_keys()
 
-    decision = await InProcessPdp(MagicMock(), signer).authorize_delivery(
+    deriver = _Deriver("cred_abc")
+    decision = await InProcessPdp(
+        MagicMock(), signer, credential_deriver=deriver
+    ).authorize_delivery(
         DeliveryRequest(
-            identity=_IDENTITY,
-            api=_API,
-            credential_id="cred_abc",
-            binding="nh",
-            allowed_credential_ids={"cred_abc"},
-            use_key="job_1",
+            identity=_IDENTITY, api=_API, credential_id="cred_abc", binding="nh", use_key="job_1"
         )
     )
+
+    # The PDP asked about the agent it authenticated, for the API of this call.
+    assert deriver.asked == [("agent_42", "stripe", "payments", "v1")]
 
     spend.assert_awaited_once_with(
         identity=_IDENTITY, credential_id="cred_abc", api=_API, use_key="job_1"
@@ -325,21 +371,70 @@ async def test_the_in_process_pdp_spends_one_use_and_signs(
 
 
 @pytest.mark.asyncio
-async def test_the_in_process_pdp_refuses_a_credential_outside_the_boundary(
+async def test_the_in_process_pdp_refuses_a_credential_the_agent_is_not_bound_to(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    _no_connect_guidance(monkeypatch)
     spend = _spend(monkeypatch)
     signer, _ = in_process_decision_keys()
 
-    with pytest.raises(NotProvisioned):
-        await InProcessPdp(MagicMock(), signer).authorize_delivery(
-            DeliveryRequest(
-                identity=_IDENTITY,
-                api=_API,
-                credential_id="cred_other",
-                binding="nh",
-                allowed_credential_ids={"cred_abc"},
-            )
+    with pytest.raises(CredentialNotProvisionedError):
+        await _pdp(signer, "cred_abc").authorize_delivery(
+            DeliveryRequest(identity=_IDENTITY, api=_API, credential_id="cred_other", binding="nh")
+        )
+
+    spend.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_an_agent_bound_to_nothing_is_refused_whatever_the_caller_claims(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _no_connect_guidance(monkeypatch)
+    spend = _spend(monkeypatch)
+    signer, _ = in_process_decision_keys()
+
+    with pytest.raises(CredentialNotProvisionedError):
+        await _pdp(signer).authorize_delivery(
+            DeliveryRequest(identity=_IDENTITY, api=_API, credential_id="cred_abc", binding="nh")
+        )
+
+    spend.assert_not_awaited()
+
+
+@pytest.mark.parametrize("holds", [True, False])
+@pytest.mark.asyncio
+async def test_an_ended_binding_is_a_renewal_hold_and_spends_nothing(
+    monkeypatch: pytest.MonkeyPatch, holds: bool
+) -> None:
+    spend = _spend(monkeypatch)
+    signer, _ = in_process_decision_keys()
+    ended = EndedBinding(
+        credential_id="cred_abc", name="abc", reason="end_date", holds=holds, active=True
+    )
+
+    outcome = await _pdp(signer, ended=(ended,)).authorize_delivery(
+        DeliveryRequest(identity=_IDENTITY, api=_API, credential_id="cred_abc", binding="nh")
+    )
+
+    assert outcome == RenewalHold(api=_API, credential_id="cred_abc", holds=holds)
+    spend.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_a_binding_ended_on_an_inactive_credential_is_not_provisioned(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _no_connect_guidance(monkeypatch)
+    spend = _spend(monkeypatch)
+    signer, _ = in_process_decision_keys()
+    ended = EndedBinding(
+        credential_id="cred_abc", name="abc", reason="end_date", holds=True, active=False
+    )
+
+    with pytest.raises(CredentialNotProvisionedError):
+        await _pdp(signer, ended=(ended,)).authorize_delivery(
+            DeliveryRequest(identity=_IDENTITY, api=_API, credential_id="cred_abc", binding="nh")
         )
 
     spend.assert_not_awaited()
@@ -355,9 +450,16 @@ async def test_an_out_of_boundary_handle_is_a_424(monkeypatch: pytest.MonkeyPatc
         AsyncMock(return_value=None),
     )
 
+    signer, verifier = in_process_decision_keys()
+
     with pytest.raises(CredentialNotProvisionedError):
         await _inject(
-            CredentialService(_ctx(), connect_registrations=_NoRegistrations()),
+            CredentialService(
+                _ctx(),
+                connect_registrations=_NoRegistrations(),
+                pdp=_pdp(signer, "cred_abc"),
+                verifier=verifier,
+            ),
             selected=_HANDLE.model_copy(update={"credential_id": "cred_other"}),
             allowed_credential_ids={"cred_abc"},
         )
@@ -430,7 +532,7 @@ async def test_the_in_process_pdp_binds_the_agent_token_and_caps_the_decision_by
     digest = RequestDigest.of(method="GET", url="https://api.stripe.com/v1/x", body=None)
 
     with bind_request_deadline(5):
-        decision = await InProcessPdp(MagicMock(), signer).authorize_delivery(
+        decision = await _pdp(signer, "cred_abc").authorize_delivery(
             DeliveryRequest(
                 identity=identity,
                 api=_API,
@@ -464,7 +566,7 @@ async def test_losing_the_last_use_is_a_renewal_hold_outcome_and_releases_nothin
     spend.side_effect = uses_exhausted_denial(_API, credential_id="cred_abc", holds=holds)
     signer, _ = in_process_decision_keys()
 
-    outcome = await InProcessPdp(MagicMock(), signer).authorize_delivery(
+    outcome = await _pdp(signer, "cred_abc").authorize_delivery(
         DeliveryRequest(identity=_IDENTITY, api=_API, credential_id="cred_abc", binding="nh")
     )
 

@@ -240,7 +240,6 @@ def _delivery_request(**overrides: Any) -> DeliveryRequest:
         "api": _API,
         "credential_id": "cred_remote",
         "binding": nonce_binding(b"n" * 32),
-        "allowed_credential_ids": ["cred_remote"],
         "use_key": "job_1",
         "trace_id": "a" * 32,
         "request": RequestDigest.of(

@@ -79,6 +79,7 @@ from jentic_one.shared.models import (
 )
 from jentic_one.shared.models.events import EventType
 from jentic_one.shared.schemas import OperationInfo
+from tests.integration.broker.bindings import bind_agent, unbind_agent
 
 pytestmark = pytest.mark.integration
 
@@ -292,7 +293,9 @@ async def seeded_credential(integration_context: Context) -> AsyncGenerator[str,
                 field_name="X-Api-Key",
             )
         )
+    await bind_agent(integration_context, _AGENT, _CREDENTIAL_ID)
     yield secret
+    await unbind_agent(integration_context, _AGENT)
     await _cleanup()
 
 
@@ -414,10 +417,11 @@ async def test_slow_upstream_holds_no_admin_connection(
     assert len(upstream.seen) == 1
     _assert_no_admin_hold(upstream.seen, seeded_credential)
     assert upstream.seen[0].committed_access_events == 1
-    # The policy decision's audit event, the access audit, the binding's use
-    # stamp (the first call through it this hour restarts its idle clock), and
-    # the execution record — none of them held across the upstream call.
-    assert transactions.count - upstream.probe_transactions == 4, transactions
+    # The policy decision's read of the agent's bindings and its audit event,
+    # the access audit, the binding's use stamp (the first call through it this
+    # hour restarts its idle clock), and the execution record — none of them
+    # held across the upstream call.
+    assert transactions.count - upstream.probe_transactions == 5, transactions
 
     record = await _execution(admin_db, trace_id)
     assert record is not None and record.status == ExecutionStatus.COMPLETED

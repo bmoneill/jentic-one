@@ -181,8 +181,8 @@ async def decide_delivery(body: DeliveryRequestBody, request: Request) -> Delive
     with bind_request_deadline(body.deadline_s or 0):
         try:
             delivery = body.to_request()
-            # Queued work (``use_key``) has no bearer to re-check: the broker's
-            # worker rebuilds its identity from the job until ``kind: queued``.
+            # Queued work (``use_key``) has no bearer to re-check; it is
+            # checked against its running job below.
             if body.agent_credential is not None or delivery.use_key is None:
                 identity = await _authenticated(request, body.identity, body.agent_credential)
                 delivery = replace(delivery, identity=identity)

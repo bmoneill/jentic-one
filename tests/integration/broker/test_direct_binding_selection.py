@@ -52,6 +52,7 @@ from jentic_one.shared.crypto.contexts import (
 from jentic_one.shared.db.session import DatabaseSession
 from jentic_one.shared.models import ActorType, StoredCredentialType
 from jentic_one.shared.schemas import APIReference
+from tests.integration.broker.bindings import bind_agent
 
 pytestmark = pytest.mark.integration
 
@@ -204,6 +205,7 @@ async def test_unbound_but_covering_credential_never_injected(
         secret="sk-other",  # pragma: allowlist secret
     )
 
+    await bind_agent(integration_context, _IDENTITY.sub, "cred_bound")
     service = CredentialService(integration_context)
 
     # Only the bound credential resolves — never the covering sibling.
@@ -371,6 +373,7 @@ async def test_inject_with_a_selected_handle_skips_reselection(
         name="account-a",
         secret="sk-a",  # pragma: allowlist secret
     )
+    await bind_agent(integration_context, _IDENTITY.sub, "cred_a")
     service = CredentialService(integration_context)
     selected = await service.select(
         api_vendor=_VENDOR,

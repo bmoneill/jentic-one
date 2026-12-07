@@ -578,6 +578,14 @@ async def test_credential_use_events_reach_the_credential_owner(
     ctx = integration_context
     broker = BrokerCredentialService(ctx)
     agent = cross_owner.agent
+    # Delivery releases a credential only to an agent bound to it (the fixture
+    # removes these with the agent).
+    async with ctx.admin_db.session() as session:
+        for cred_id in (_CRED_OK, _CRED_BAD, _CRED_OAUTH):
+            session.add(
+                AgentCredentialBinding(agent_id=cross_owner.agent_id, credential_id=cred_id)
+            )
+        await session.commit()
 
     await broker.inject(
         api_vendor=_CRED_VENDOR,
