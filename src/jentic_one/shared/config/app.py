@@ -216,6 +216,17 @@ class AppConfig(BaseModel):
                     "policy.decision_verification (or policy.decision_signing) must pin at "
                     "least one decision key when policy.mode is remote"
                 )
+        if ("policy" in self.apps or ("broker" in self.apps and policy.mode == "remote")) and any(
+            db.backend == "sqlite"
+            for db in (self.databases.registry, self.databases.admin, self.databases.control)
+        ):
+            # A policy service and a broker are separate processes reading the
+            # same policy data, and a single-file database has neither roles to
+            # keep the broker out of it nor safe concurrent writers across them.
+            raise ValueError(
+                "the policy service needs PostgreSQL: a sqlite database cannot be shared "
+                "between a broker and a policy process; run with policy.mode in_process"
+            )
         return self
 
     def extension(self, name: str) -> BaseModel | None:
