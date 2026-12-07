@@ -65,6 +65,7 @@ from jentic_one.shared.discovery.errors import AmbiguousMatchError, MethodNotAll
 from jentic_one.shared.models import ActorType, ApiRevisionSourceType, StoredCredentialType
 from jentic_one.shared.web.deps import resolve_identity
 from jentic_one.wiring import InProcessRegistryResolver, install_broker_registry_resolver
+from tests.integration.broker.pdp_modes import broker_in_mode
 
 pytestmark = pytest.mark.integration
 
@@ -375,10 +376,7 @@ async def _broker_client(
     rules and the assertions are the same.
     """
     if mode == "remote":
-        # Imported here: the harness imports this module's fixtures and constants.
-        from tests.integration.broker.test_remote_pdp_modes import _broker
-
-        async with _broker(ctx, "remote") as remote:
+        async with broker_in_mode(ctx, "remote", _agent_identity()) as remote:
             yield remote.client, remote.components.rule_evaluator, remote.upstream
         return
     captured: list[httpx.Request] = []
