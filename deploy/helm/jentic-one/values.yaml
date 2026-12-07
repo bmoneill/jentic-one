@@ -20,6 +20,24 @@ broker:
       cpu: 500m
       memory: 512Mi
 
+# The policy service of a split deployment. Enabled by global.policy.enabled
+# (not here), so the broker's remote mode and this service cannot disagree.
+policy:
+  image:
+    repository: jentic-one/policy
+    tag: ""
+  replicas: 1
+  service:
+    type: ClusterIP
+    port: 8000
+  resources:
+    requests:
+      cpu: 100m
+      memory: 192Mi
+    limits:
+      cpu: 500m
+      memory: 384Mi
+
 app:
   enabled: true
   image:
@@ -143,6 +161,34 @@ global:
       exporter: otlp
   postgresql:
     enabled: false
+  # Split policy deployment (off by default: the broker decides in-process).
+  # On, the chart runs a `policy` service, points the broker at it
+  # (policy.mode: remote), and gives the two pods separate database roles
+  # (broker_user, policy_user) so a compromised broker cannot read policy and a
+  # compromised policy service cannot read credential material. See
+  # docs/installation/helm.md "Split policy service" for the Secret it needs and
+  # the grants a non-bundled database must be given.
+  policy:
+    enabled: false
+    # Secret you create, holding: internal-token (the bearer the broker
+    # presents), decision-signing-key.pem (EC P-256 private key; policy service
+    # only) and decision-verification-key.pem (its public half, SPKI PEM;
+    # broker only).
+    existingSecret: ""
+    # Key id the broker pins and the policy service signs under.
+    keyId: decision-1
+    # Port of the policy Service (the broker's remote URL) — keep in step
+    # with policy.service.port.
+    service:
+      port: 8000
+    # Explicit database passwords for the two roles. Empty = the generated
+    # global.appSecrets keys db-password-broker / db-password-policy. An
+    # external database you manage needs these set to the roles' passwords.
+    roles:
+      broker:
+        password: ""
+      policy:
+        password: ""
   # Pod service account for the app and broker deployments. `name` — when
   # set, those pods run under this service account (on EKS typically an
   # IRSA-annotated account carrying the IAM role the AWS Marketplace

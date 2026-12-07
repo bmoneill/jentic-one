@@ -1,0 +1,168 @@
+# Jentic One with the policy decision point split out of the broker — the
+# compose shape of the Helm chart's `global.policy.enabled`.
+#
+# Three processes from one image: `app` (control plane), `broker` (data plane,
+# `policy.mode: remote`) and `policy` (the decision service). The broker and the
+# policy service connect to PostgreSQL as separate roles (`broker_user`,
+# `policy_user`), so the broker reads no policy and the policy service reads no
+# credential material. SQLite cannot be shared between processes, so this shape
+# needs the PostgreSQL service below.
+#
+# Trial / evaluation grade: the database roles use the fixed local-development
+# passwords from docker/local-setup/init-schemas.sql and nothing is TLS. For a
+# real deployment use the Helm chart (docs/installation/helm.md, "Split policy
+# service") or adapt this file with your own roles, secrets and database.
+#
+# Run from the repository root, after creating the env file the command reads
+# (compose interpolates the keys from it; `--env-file` is what makes it so):
+#
+#   mkdir -p ~/.config/jentic-one-split && (umask 077; set -C
+#     openssl genpkey -algorithm EC -pkeyopt ec_paramgen_curve:P-256 -out /tmp/sign.pem
+#     {
+#       echo "JENTIC_ENCRYPTION_KEY=$(openssl rand -base64 32)"
+#       echo "POLICY_INTERNAL_TOKEN=$(openssl rand -hex 32)"
+#       echo "POLICY_SIGNING_KEY=\"$(cat /tmp/sign.pem)\""
+#       echo "POLICY_VERIFICATION_KEY=\"$(openssl pkey -in /tmp/sign.pem -pubout)\""
+#     } > ~/.config/jentic-one-split/.env; rm /tmp/sign.pem)
+#   docker compose --env-file ~/.config/jentic-one-split/.env \
+#     -f deploy/docker/split-policy/docker-compose.yaml up -d --wait
+#
+# The broker listens on :8100, the app on :8000; the policy service publishes
+# nothing and answers the broker alone over the compose network.
+
+name: jentic-split-policy
+
+x-image: &image ghcr.io/jentic/jentic-one-app:latest
+x-db: &db
+  JENTIC__DATABASES__REGISTRY__HOST: db
+  JENTIC__DATABASES__CONTROL__HOST: db
+  JENTIC__DATABASES__ADMIN__HOST: db
+  JENTIC__DATABASES__REGISTRY__NAME: jentic
+  JENTIC__DATABASES__CONTROL__NAME: jentic
+  JENTIC__DATABASES__ADMIN__NAME: jentic
+  JENTIC__DATABASES__REGISTRY__SCHEMA_NAME: registry
+  JENTIC__DATABASES__CONTROL__SCHEMA_NAME: control
+  JENTIC__DATABASES__ADMIN__SCHEMA_NAME: admin
+x-owner-roles: &owner-roles
+  <<: *db
+  JENTIC__DATABASES__REGISTRY__USER: registry_user
+  JENTIC__DATABASES__REGISTRY__PASSWORD: registry_pass  # pragma: allowlist secret
+  JENTIC__DATABASES__CONTROL__USER: control_user
+  JENTIC__DATABASES__CONTROL__PASSWORD: control_pass  # pragma: allowlist secret
+  JENTIC__DATABASES__ADMIN__USER: admin_user
+  JENTIC__DATABASES__ADMIN__PASSWORD: admin_pass  # pragma: allowlist secret
+x-encryption: &encryption
+  JENTIC_ENCRYPTION_KEY: ${JENTIC_ENCRYPTION_KEY:?see the header}
+  JENTIC__CREDENTIALS__ENCRYPTION__ENTRIES__0__ID: v1
+  JENTIC__CREDENTIALS__ENCRYPTION__ENTRIES__0__MATERIAL_ENV: JENTIC_ENCRYPTION_KEY
+x-healthcheck: &healthcheck
+  test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health', timeout=3)"]
+  interval: 30s
+  timeout: 5s
+  retries: 3
+  start_period: 15s
+
+services:
+  db:
+    image: postgres:17.11
+    environment:
+      POSTGRES_DB: jentic
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: postgres  # pragma: allowlist secret
+    volumes:
+      - db-data:/var/lib/postgresql/data
+      # Schemas and the five login roles; the table grants come after migrating.
+      - ../../../docker/local-setup/init-schemas.sql:/docker-entrypoint-initdb.d/init-schemas.sql:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres -d jentic"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  migrate:
+    image: *image
+    command: ["python", "-m", "jentic_one.migrations.run"]
+    environment: *owner-roles
+    depends_on:
+      db: { condition: service_healthy }
+    restart: "no"
+
+  # Table access for the two split roles. It must run after EVERY migrate run: a
+  # migration that recreates a table drops the grants on it. Idempotent.
+  grants:
+    image: postgres:17.11
+    command: ["psql", "-X", "-v", "ON_ERROR_STOP=1", "-h", "db", "-U", "postgres", "-d", "jentic", "-f", "/grants/surface-grants.sql"]
+    environment:
+      PGPASSWORD: postgres  # pragma: allowlist secret
+    volumes:
+      - ../../../docker/local-setup/surface-grants.sql:/grants/surface-grants.sql:ro
+    depends_on:
+      migrate: { condition: service_completed_successfully }
+    restart: "no"
+
+  app:
+    image: *image
+    environment:
+      <<: [*owner-roles, *encryption]
+      JENTIC__AUTH__CANONICAL_BASE_URL: http://127.0.0.1:8000
+    depends_on:
+      grants: { condition: service_completed_successfully }
+    ports: ["127.0.0.1:8000:8000"]
+    restart: unless-stopped
+    healthcheck: *healthcheck
+
+  # The data plane: holds the credential keyset, reads no policy.
+  broker:
+    image: *image
+    environment:
+      <<: [*db, *encryption]
+      JENTIC__APPS: broker
+      JENTIC__SERVER__PORT: "8100"
+      JENTIC__DATABASES__REGISTRY__USER: broker_user
+      JENTIC__DATABASES__REGISTRY__PASSWORD: broker_pass  # pragma: allowlist secret
+      JENTIC__DATABASES__CONTROL__USER: broker_user
+      JENTIC__DATABASES__CONTROL__PASSWORD: broker_pass  # pragma: allowlist secret
+      JENTIC__DATABASES__ADMIN__USER: broker_user
+      JENTIC__DATABASES__ADMIN__PASSWORD: broker_pass  # pragma: allowlist secret
+      JENTIC__POLICY__MODE: remote
+      JENTIC__POLICY__URL: http://policy:8000
+      JENTIC__POLICY__INTERNAL_TOKEN: ${POLICY_INTERNAL_TOKEN:?see the header}
+      JENTIC__POLICY__DECISION_VERIFICATION__0__KID: decision-1
+      JENTIC__POLICY__DECISION_VERIFICATION__0__SPKI_PEM: ${POLICY_VERIFICATION_KEY:?see the header}
+    depends_on:
+      grants: { condition: service_completed_successfully }
+      policy: { condition: service_healthy }
+    ports: ["127.0.0.1:8100:8100"]
+    restart: unless-stopped
+    healthcheck:
+      <<: *healthcheck
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8100/health', timeout=3)"]
+
+  # The decision service: holds the signing key, reads no credential material and
+  # loads no encryption keyset. Not published; only the broker reaches it.
+  policy:
+    image: *image
+    environment:
+      <<: *db
+      JENTIC__APPS: policy
+      JENTIC__DATABASES__REGISTRY__USER: policy_user
+      JENTIC__DATABASES__REGISTRY__PASSWORD: policy_pass  # pragma: allowlist secret
+      JENTIC__DATABASES__CONTROL__USER: policy_user
+      JENTIC__DATABASES__CONTROL__PASSWORD: policy_pass  # pragma: allowlist secret
+      JENTIC__DATABASES__ADMIN__USER: policy_user
+      JENTIC__DATABASES__ADMIN__PASSWORD: policy_pass  # pragma: allowlist secret
+      JENTIC__POLICY__INTERNAL_TOKEN: ${POLICY_INTERNAL_TOKEN:?see the header}
+      JENTIC__POLICY__DECISION_SIGNING__0__KID: decision-1
+      JENTIC__POLICY__DECISION_SIGNING__0__PRIVATE_KEY_PEM: ${POLICY_SIGNING_KEY:?see the header}
+    depends_on:
+      grants: { condition: service_completed_successfully }
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/ready', timeout=3)"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 15s
+
+volumes:
+  db-data:

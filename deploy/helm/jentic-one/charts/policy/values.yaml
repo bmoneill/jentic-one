@@ -1,0 +1,47 @@
+image:
+  repository: jentic-one/policy
+  tag: ""
+
+replicas: 1
+
+# The policy service holds no shared-state cache beyond its small in-process
+# decision caches, so it needs less memory than the broker.
+resources:
+  requests:
+    cpu: 100m
+    memory: 192Mi
+  limits:
+    cpu: 500m
+    memory: 384Mi
+
+# /health answers while the process is up; /ready also checks that the policy
+# data (agent bindings, rules, tokens) can be read, so a pod whose database
+# role or grants are wrong is taken out of rotation instead of failing every
+# decision.
+healthCheck:
+  path: /health
+  readyPath: /ready
+  port: 8000
+
+service:
+  type: ClusterIP
+  port: 8000
+
+extraEnv: {}
+
+podSecurityContext:
+  runAsNonRoot: true
+  runAsUser: 10001
+  runAsGroup: 10001
+  fsGroup: 10001
+  seccompProfile:
+    type: RuntimeDefault
+
+securityContext:
+  runAsNonRoot: true
+  runAsUser: 10001
+  runAsGroup: 10001
+  allowPrivilegeEscalation: false
+  readOnlyRootFilesystem: true
+  capabilities:
+    drop: ["ALL"]

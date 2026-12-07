@@ -47,4 +47,17 @@ data:
     ALTER DEFAULT PRIVILEGES IN SCHEMA {{ $db.schema_name | default $db.schema }} GRANT ALL ON TYPES TO {{ $db.user }};
     SQL
     {{- end }}
+    {{- if .Values.global.policy.enabled }}
+    # Split policy deployment: the broker's and the policy service's own login
+    # roles. They own nothing; the table grants come from the grants Job, after
+    # the migrations have created the tables (docker/local-setup/surface-grants.sql).
+    {{- range $role := list "broker" "policy" }}
+    psql -v ON_ERROR_STOP=1 -U "$POSTGRES_USER" -d "$POSTGRES_DB" \
+      -v role='{{ $role }}_user' -v pw="$PGINIT_PASSWORD_{{ upper $role }}" <<'SQL'
+    SELECT format('CREATE ROLE %I LOGIN PASSWORD %L', :'role', :'pw')
+      WHERE NOT EXISTS (SELECT FROM pg_roles WHERE rolname = :'role')\gexec
+    GRANT USAGE ON SCHEMA registry, control, admin TO {{ $role }}_user;
+    SQL
+    {{- end }}
+    {{- end }}
 {{- end }}

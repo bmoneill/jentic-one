@@ -31,6 +31,8 @@ deploy/
 │   ├── admin.Dockerfile             # Admin surface only
 │   ├── control.Dockerfile           # Control surface only
 │   ├── broker.Dockerfile            # Broker surface only
+│   ├── policy.Dockerfile            # Policy surface only (the split-out decision point)
+│   ├── split-policy/docker-compose.yaml  # Compose example: broker + policy service on separate DB roles
 │   ├── postgres-mirror.Dockerfile   # AWS Marketplace mirror of the official postgres image
 │   └── nginx/parts-gateway.conf     # Gateway config for the parts topology
 ├── helm/
@@ -72,7 +74,7 @@ The same shape applies to anything new: one folder under each of [`docker/`](doc
 ```mermaid
 flowchart LR
     src["src/jentic_one + pyproject.toml"] --> base["python-base (builder + runtime)"]
-    base --> images["service images (app, registry, admin, control, broker)"]
+    base --> images["service images (app, registry, admin, control, broker, policy)"]
     images --> tar["build/<svc>-<ver>.tar (optional)"]
     images --> registry["GHCR (app image, published on release)"]
     registry --> chart["Helm chart (umbrella + subcharts)"]
@@ -102,9 +104,10 @@ via `JENTIC__APPS` (comma-separated):
 | ---------- | ----------------------------- | ----- |
 | **app**    | `registry,admin,control,auth` | The UI + control/admin/registry/auth APIs. The image default. |
 | **broker** | `broker`                      | The runtime execution edge. **Must run as the sole surface** — the entrypoint refuses to bundle it with others. |
+| **policy** | `policy`                      | Optional. The policy decision point, split out of the broker (`policy.mode: remote`). **Must run as the sole surface.** |
 
 So every deployment is **two containers from the same image**: one `app`
-and one `broker` (`JENTIC__APPS=broker`). Each surface opens only the
+and one `broker` (plus a `policy` one when the decision point is split out) (`JENTIC__APPS=broker`). Each surface opens only the
 database connections it needs; the surface/DB dependency map is
 `SURFACE_DB_DEPS` in [`src/jentic_one/__main__.py`](../src/jentic_one/__main__.py).
 

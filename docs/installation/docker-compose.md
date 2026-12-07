@@ -77,6 +77,17 @@ services:
     healthcheck: *healthcheck
 ```
 
+## Splitting out the policy service
+
+To run the policy decision point as its own service, with the broker and the
+policy service on separate database roles, start from
+[`deploy/docker/split-policy/docker-compose.yaml`](../../deploy/docker/split-policy/docker-compose.yaml).
+It is a trial-grade example (fixed development role passwords, no TLS) and needs
+PostgreSQL; its header has the commands that create the keys it reads. What the
+split guarantees, and the grants a production database needs, are in
+[Database roles](../security/README.md#database-roles) and, for Kubernetes,
+[Split policy service](helm.md#split-policy-service).
+
 ## Bootstrap
 
 Create the roles and schemas on your Postgres first

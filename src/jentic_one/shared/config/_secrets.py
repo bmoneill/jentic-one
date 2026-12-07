@@ -51,7 +51,9 @@ GUARDED_FIELD_SURFACES: dict[str, frozenset[str]] = {
 # Surfaces GUARDED_FIELD_SURFACES has an opinion about. An enabled surface outside
 # this set (e.g. one registered by an extension) is assumed to read every
 # secret, so the guard never relaxes for code it has not been audited against.
-_KNOWN_SURFACES: frozenset[str] = frozenset({"admin", "auth", "broker", "control", "registry"})
+_KNOWN_SURFACES: frozenset[str] = frozenset(
+    {"admin", "auth", "broker", "control", "policy", "registry"}
+)
 
 # The surfaces the config being validated will run, set by load_config() for
 # the duration of validation. None (direct model construction, tests, tools)

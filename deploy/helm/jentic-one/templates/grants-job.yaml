@@ -1,0 +1,108 @@
+{{- /*
+Table grants for the split policy deployment's two database roles
+(broker_user, policy_user), applied by a hook Job after every migration run.
+
+Why a Job and not part of the init script: the grants name tables, and the
+tables only exist once the migrations have run (the init script runs on the
+database's first boot, before them). And why after EVERY install and upgrade: a
+migration that recreates a table or column drops the grants on it. The SQL is
+idempotent and only adds, so re-running it is harmless.
+
+Order: on install the migrate Job is a post-install hook (weight 0) and this one
+runs after it (weight 5); on upgrade migrate is pre-upgrade, so the tables are
+migrated before this runs.
+
+Only for the bundled Postgres — this Job connects as its superuser. Against an
+external database, apply files/surface-grants.sql yourself, as the database
+owner or a superuser, after each migration (docs/installation/helm.md "Split
+policy service"). The SQL is a copy of docker/local-setup/surface-grants.sql,
+which a test keeps identical.
+*/ -}}
+{{- if and .Values.global.policy.enabled .Values.global.postgresql.enabled }}
+{{- $pg := .Values.postgresql -}}
+{{- $image := ternary (printf "%s/%s:%s" $pg.image.registry $pg.image.repository $pg.image.tag) (printf "%s:%s" $pg.image.repository $pg.image.tag) (ne ($pg.image.registry | default "") "") -}}
+{{- $sec := .Values.global.appSecrets | default dict -}}
+{{- $secretsOn := or $sec.generate $sec.existingSecret -}}
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ .Release.Name }}-surface-grants
+  labels:
+    app.kubernetes.io/name: surface-grants
+    app.kubernetes.io/instance: {{ .Release.Name }}
+  annotations:
+    "helm.sh/hook": post-install,post-upgrade
+    "helm.sh/hook-weight": "4"
+    "helm.sh/hook-delete-policy": before-hook-creation
+data:
+  surface-grants.sql: |
+{{ .Files.Get "files/surface-grants.sql" | indent 4 }}
+---
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: {{ .Release.Name }}-surface-grants
+  labels:
+    app.kubernetes.io/name: surface-grants
+    app.kubernetes.io/instance: {{ .Release.Name }}
+  annotations:
+    "helm.sh/hook": post-install,post-upgrade
+    "helm.sh/hook-weight": "5"
+    "helm.sh/hook-delete-policy": before-hook-creation
+spec:
+  backoffLimit: 3
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: surface-grants
+        app.kubernetes.io/instance: {{ .Release.Name }}
+    spec:
+      restartPolicy: Never
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 999
+        runAsGroup: 999
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: grants
+          image: {{ $image | quote }}
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          command:
+            - psql
+            - -X
+            - -v
+            - ON_ERROR_STOP=1
+            - -h
+            - {{ printf "%s-postgresql" .Release.Name | quote }}
+            - -U
+            - {{ $pg.auth.username | quote }}
+            - -d
+            - {{ $pg.auth.database | quote }}
+            - -f
+            - /grants/surface-grants.sql
+          env:
+            - name: PGPASSWORD
+{{- if $pg.auth.password }}
+              value: {{ $pg.auth.password | quote }}
+{{- else if $secretsOn }}
+              valueFrom:
+                secretKeyRef:
+                  name: {{ $sec.existingSecret | default (printf "%s-app-secrets" .Release.Name) }}
+                  key: db-password-postgres
+{{- else }}
+              value: {{ include "common.require-install" (dict "root" . "value" "" "message" "postgresql.auth.password is required (or enable global.appSecrets)") | quote }}
+{{- end }}
+          volumeMounts:
+            - name: grants
+              mountPath: /grants
+              readOnly: true
+      volumes:
+        - name: grants
+          configMap:
+            name: {{ .Release.Name }}-surface-grants
+{{- end }}

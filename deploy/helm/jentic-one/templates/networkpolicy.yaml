@@ -23,9 +23,11 @@ is the one pod whose allowed callers are fully knowable from the chart.
 */ -}}
 {{- if .Values.networkPolicy.enabled }}
 {{- $dbPort := (index .Values.global.databases "registry").port | default 5432 }}
-{{- range $name := (list "app" "admin" "registry" "control" "broker" "gateway") }}
+{{- range $name := (list "app" "admin" "registry" "control" "broker" "policy" "gateway") }}
 {{- $svc := index $.Values $name }}
-{{- if and $svc $svc.enabled }}
+{{- /* The policy service is switched on by global.policy.enabled, not its own flag. */}}
+{{- $on := ternary $.Values.global.policy.enabled (and $svc $svc.enabled) (eq $name "policy") }}
+{{- if $on }}
 ---
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
@@ -47,6 +49,20 @@ spec:
     {{- end }}
     {{- end }}
   ingress:
+    {{- if eq $name "policy" }}
+    # The policy service's internal API answers the broker and nothing else: no
+    # other pod of the release, no ingress controller, no `allowFromNamespaces`
+    # (those are for the public surfaces). The internal bearer token is the
+    # second lock; this is the first.
+    - from:
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/name: broker
+              app.kubernetes.io/instance: {{ $.Release.Name }}
+      ports:
+        - port: 8000
+          protocol: TCP
+    {{- else }}
     # Same release: the gateway reaching its upstreams, and the surfaces
     # reaching each other's discovery endpoints.
     - from:
@@ -68,6 +84,7 @@ spec:
     {{- with $.Values.networkPolicy.extraIngress }}
     {{- toYaml . | nindent 4 }}
     {{- end }}
+    {{- end }}
   {{- if and $.Values.networkPolicy.restrictEgress (ne $name "broker") }}
   egress:
     # DNS, or nothing resolves — including the database hostname.
@@ -88,11 +105,14 @@ spec:
       ports:
         - port: {{ $dbPort }}
           protocol: TCP
+    {{- if ne $name "policy" }}
     # Same release: surface-to-surface calls and the OTel sidecar's collector.
+    # Not the policy service: it calls no other pod (only the database).
     - to:
         - podSelector:
             matchLabels:
               app.kubernetes.io/instance: {{ $.Release.Name }}
+    {{- end }}
     {{- with $.Values.networkPolicy.extraEgress }}
     {{- toYaml . | nindent 4 }}
     {{- end }}

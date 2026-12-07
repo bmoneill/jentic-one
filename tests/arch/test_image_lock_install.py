@@ -2,7 +2,7 @@
 
 ``scripts/check-image-lock.sh`` checks a built image against the lock, but CI
 only builds and checks the combined ``app`` image. The per-service images
-(``admin``, ``broker``, ``control``, ``registry``, used by Helm parts mode)
+(``admin``, ``broker``, ``control``, ``policy``, ``registry``, used by Helm parts mode)
 and the multi-arch release ``app`` stage carry their own copy of the install
 step, so this gate pins the properties the guard relies on in every
 Dockerfile (#1819):
@@ -40,6 +40,7 @@ WHEEL_INSTALLERS = {
     "app.multiarch.Dockerfile",
     "broker.Dockerfile",
     "control.Dockerfile",
+    "policy.Dockerfile",
     "registry.Dockerfile",
 }
 

@@ -137,6 +137,23 @@ the SQL itself secret-free). Same precedence as the service pods' env. */}}
               value: "REQUIRED-AT-INSTALL"
 {{- end }}
 {{- end }}
+{{- /* The split policy deployment's two roles (umbrella pg-init). */}}
+{{- if .Values.global.policy.enabled }}
+{{- range $role := list "broker" "policy" }}
+{{- $explicit := (index ($.Values.global.policy.roles | default dict) $role | default dict).password }}
+            - name: PGINIT_PASSWORD_{{ upper $role }}
+{{- if $explicit }}
+              value: {{ $explicit | quote }}
+{{- else if $secretsOn }}
+              valueFrom:
+                secretKeyRef:
+                  name: {{ $secretName }}
+                  key: db-password-{{ $role }}
+{{- else }}
+              value: "REQUIRED-AT-INSTALL"
+{{- end }}
+{{- end }}
+{{- end }}
           volumeMounts:
             - name: data
               mountPath: /var/lib/postgresql/data

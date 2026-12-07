@@ -9,6 +9,11 @@ dependencies:
   - name: broker
     version: 0.45.1 # x-release-please-version
     condition: broker.enabled
+  # The policy decision point split out of the broker (global.policy.enabled):
+  # the broker asks it for decisions, and the two use separate database roles.
+  - name: policy
+    version: 0.45.1 # x-release-please-version
+    condition: global.policy.enabled
   - name: app
     version: 0.45.1 # x-release-please-version
     condition: app.enabled

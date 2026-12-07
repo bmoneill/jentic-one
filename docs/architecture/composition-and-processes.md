@@ -43,6 +43,10 @@ enforced at boot:
   other surface. The data plane holds decrypted secrets in memory during
   injection; keeping it in its own process keeps that memory out of the
   control plane and lets the two scale independently.
+- **The policy service runs alone too.** `JENTIC__APPS=policy` serves only the
+  internal decision API a broker in `policy.mode: remote` calls, and the entrypoint
+  refuses to bundle it. It needs the same three databases as the broker
+  (`SURFACE_DB_DEPS`) but never the credential-encryption keyset.
 - **Databases are gated per shape.** `Context` only opens the databases the
   surface set needs. Each surface implies its own DB, widened by
   `SURFACE_DB_DEPS` in `__main__.py`: `broker` needs all three (resolve
@@ -102,6 +106,12 @@ flowchart TB
   prefixes so the probes don't collide. Agent-discovery documents
   (`/llms.txt`, `/skills/*`) are mounted on every standalone surface so a
   split deployment still serves them.
+- **Split policy** (optional, any shape) — a third process, `policy`, that the
+  broker asks for its decisions, so the policy data and the credential material
+  sit in different processes with different database roles. Off by default; the
+  Helm chart turns it on with `global.policy.enabled`
+  ([Split policy service](../installation/helm.md#split-policy-service)). It
+  needs PostgreSQL.
 - **Multi-process** — not supported by OSS on its own. Each surface keeps
   its rate-limit buckets, circuit-breaker counters, `Idempotency-Key`
   records and the auth surface's single-use markers in its process (the

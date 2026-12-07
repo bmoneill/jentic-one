@@ -36,6 +36,7 @@ spec:
 {{ include "common.metrics-env" . | indent 12 }}
 {{ include "common.tracing-env" . | indent 12 }}
 {{ include "common.db-env" . | indent 12 }}
+{{ include "common.policy-env" . | indent 12 }}
 {{- /* extraEnv goes LAST so the operator wins on duplicate keys — see common.extra-env. */}}
 {{ include "common.extra-env" . | indent 12 }}
 {{- $cfgMount := (include "common.config-file.mount" . | trim) }}

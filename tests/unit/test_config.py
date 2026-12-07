@@ -19,6 +19,13 @@ from unittest.mock import patch
 import pytest
 import structlog.testing
 import yaml
+from cryptography.hazmat.primitives.asymmetric import ec
+from cryptography.hazmat.primitives.serialization import (
+    Encoding,
+    NoEncryption,
+    PrivateFormat,
+    PublicFormat,
+)
 from pydantic import SecretStr, ValidationError
 
 from jentic_one.shared import config as config_module
@@ -661,6 +668,43 @@ def test_production_guard_requires_only_secrets_enabled_surfaces_read(
         else:
             assert secret.strip()
             assert secret != "a-real-generated-secret"
+
+
+def test_policy_service_boots_in_production_from_env_alone(config_file: Path):
+    """The policy surface reads none of the guarded secrets, and its keys ride env.
+
+    This is the Helm chart's wiring: a ``policy`` pod gets the internal token and
+    its signing key from env (the list-shaped key as an index-addressed variable)
+    and none of the admin secrets, in production mode. The broker side is the
+    same shape with ``DECISION_VERIFICATION`` and a ``remote`` mode.
+    """
+    key = ec.generate_private_key(ec.SECP256R1())
+    private = key.private_bytes(Encoding.PEM, PrivateFormat.PKCS8, NoEncryption()).decode()
+    public = key.public_key().public_bytes(Encoding.PEM, PublicFormat.SubjectPublicKeyInfo).decode()
+    token = "an-internal-bearer-token"  # pragma: allowlist secret
+    policy_env = {
+        "JENTIC_ENV": "production",
+        "JENTIC__APPS": "policy",
+        "JENTIC__POLICY__INTERNAL_TOKEN": token,
+        "JENTIC__POLICY__DECISION_SIGNING__0__KID": "decision-1",
+        "JENTIC__POLICY__DECISION_SIGNING__0__PRIVATE_KEY_PEM": private,
+    }
+    with patch.dict(os.environ, policy_env, clear=False):
+        config = load_config(config_file)
+    assert [k.kid for k in config.policy.decision_signing] == ["decision-1"]
+
+    broker_env = {
+        "JENTIC_ENV": "production",
+        "JENTIC__APPS": "broker",
+        "JENTIC__POLICY__MODE": "remote",
+        "JENTIC__POLICY__URL": "http://policy:8000",
+        "JENTIC__POLICY__INTERNAL_TOKEN": token,
+        "JENTIC__POLICY__DECISION_VERIFICATION__0__KID": "decision-1",
+        "JENTIC__POLICY__DECISION_VERIFICATION__0__SPKI_PEM": public,
+    }
+    with patch.dict(os.environ, broker_env, clear=False):
+        config = load_config(config_file)
+    assert [k.kid for k in config.policy.decision_verification] == ["decision-1"]
 
 
 @pytest.mark.parametrize("raw", [[], "registry", ["registry", 1], {"registry": True}])

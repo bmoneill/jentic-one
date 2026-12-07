@@ -1,7 +1,7 @@
 VERSION  := $(shell ./scripts/version.sh)
 GIT_SHA  := $(shell git rev-parse --short HEAD)
 IMG_PREFIX := jentic-one
-SERVICES := app registry admin control broker
+SERVICES := app registry admin control broker policy
 
 BUILD_DIR := build
 

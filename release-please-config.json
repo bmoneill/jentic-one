@@ -33,6 +33,10 @@
         },
         {
           "type": "generic",
+          "path": "deploy/helm/jentic-one/charts/policy/Chart.yaml"
+        },
+        {
+          "type": "generic",
           "path": "deploy/helm/jentic-one/charts/app/Chart.yaml"
         },
         {

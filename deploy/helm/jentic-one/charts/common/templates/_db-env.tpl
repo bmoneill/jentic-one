@@ -27,6 +27,9 @@ password the operator actually supplied, so bare `helm lint`/`helm template`
 {{- define "common.db-env" -}}
 {{- $pgHost := printf "%s-postgresql" .Release.Name -}}
 {{- $ctx := . -}}
+{{- /* Split policy deployment: the broker and policy pods log in as their own
+roles (common.policy-split), on every database section they open. */ -}}
+{{- $splitRole := include "common.policy-split.role" . -}}
 {{- range $surface, $db := .Values.global.databases }}
 - name: JENTIC__DATABASES__{{ upper $surface }}__HOST
   value: {{ (ternary $pgHost $db.host $.Values.global.postgresql.enabled) | quote }}
@@ -35,9 +38,23 @@ password the operator actually supplied, so bare `helm lint`/`helm template`
 - name: JENTIC__DATABASES__{{ upper $surface }}__NAME
   value: {{ $db.name | quote }}
 - name: JENTIC__DATABASES__{{ upper $surface }}__USER
-  value: {{ $db.user | quote }}
+  value: {{ (ternary (printf "%s_user" $splitRole) $db.user (ne $splitRole "")) | quote }}
 - name: JENTIC__DATABASES__{{ upper $surface }}__PASSWORD
-{{- if $db.password }}
+{{- if $splitRole }}
+{{- $roles := (($.Values.global).policy | default dict).roles | default dict }}
+{{- $explicit := index $roles $splitRole | default dict }}
+{{- if $explicit.password }}
+{{- include "common.assert-string-password" (dict "value" $explicit.password "path" (printf "global.policy.roles.%s.password" $splitRole)) }}
+  value: {{ $explicit.password | quote }}
+{{- else if (include "common.app-secrets.enabled" $ctx) }}
+  valueFrom:
+    secretKeyRef:
+      name: {{ include "common.app-secrets.secret-name" $ctx }}
+      key: db-password-{{ $splitRole }}
+{{- else }}
+  value: {{ include "common.require-install" (dict "root" $ "value" "" "message" (printf "global.policy.roles.%s.password is required (or enable global.appSecrets) when global.policy.enabled" $splitRole)) | quote }}
+{{- end }}
+{{- else if $db.password }}
 {{- include "common.assert-string-password" (dict "value" $db.password "path" (printf "global.databases.%s.password" $surface)) }}
   value: {{ $db.password | quote }}
 {{- else if (include "common.app-secrets.enabled" $ctx) }}

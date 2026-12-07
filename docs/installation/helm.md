@@ -295,6 +295,76 @@ global:
   [Secrets](#secrets) below. The mandatory set is the same as the
   [Docker guide, step 2](docker.md#2-write-the-config).
 
+## Split policy service
+
+By default the broker decides who may do what inside its own process. To keep
+the policy data and the credential material in different processes, run the
+policy decision point as its own `policy` service
+([why, and the guarantees](../security/README.md#database-roles)):
+
+```yaml
+global:
+  policy:
+    enabled: true
+    existingSecret: jentic-policy      # you create it, below
+```
+
+`global.policy.enabled` does three things: it runs a `policy` Deployment and
+Service, points the broker at it (`policy.mode: remote`), and gives the two
+pods separate database roles, `broker_user` and `policy_user`. Neither can read
+what the other is for: the broker has no access to agent rules, bindings or
+token tables, and the policy service has none to a credential's stored secret.
+
+**The Secret.** Create it before installing; the chart cannot mint the signing
+pair, because the broker pins the public half as SubjectPublicKeyInfo PEM.
+
+```bash
+openssl genpkey -algorithm EC -pkeyopt ec_paramgen_curve:P-256 -out decision-signing-key.pem
+openssl pkey -in decision-signing-key.pem -pubout -out decision-verification-key.pem
+kubectl create secret generic jentic-policy \
+  --from-literal=internal-token="$(openssl rand -hex 32)" \
+  --from-file=decision-signing-key.pem \
+  --from-file=decision-verification-key.pem
+```
+
+| Key | Given to | Purpose |
+| --- | --- | --- |
+| `internal-token` | broker, policy | Bearer the broker presents to the service's internal API. |
+| `decision-signing-key.pem` | policy only | Signs credential-delivery decisions. |
+| `decision-verification-key.pem` | broker only | The broker verifies a decision against this before it loads a credential. |
+
+Neither pod receives the other's key, and the policy pod mounts no
+credential-encryption keyset. To rotate the signing key, add the new key to the
+Secret under a new `global.policy.keyId`, `helm upgrade`, then retire the old one.
+
+**Bundled database.** The chart creates both roles and re-applies their table
+grants after every install and upgrade (the `surface-grants` hook Job runs
+after the migrations, because a migration that recreates a table drops the
+grants on it). Role passwords are generated into the app-secrets Secret
+(`db-password-broker`, `db-password-policy`).
+
+**External database.** Create `broker_user` and `policy_user`, set their
+passwords in `global.policy.roles.broker.password` and
+`global.policy.roles.policy.password` (or add `db-password-broker` and
+`db-password-policy` to your `global.appSecrets.existingSecret`), and apply
+[`docker/local-setup/surface-grants.sql`](../../docker/local-setup/surface-grants.sql)
+as the database owner after **every** migration run. The statements are
+idempotent and only add access.
+
+**Network.** With `networkPolicy.enabled`, the policy pods accept traffic from
+the broker pods only, and with `restrictEgress` they may reach DNS and the
+database and nothing else. The traffic is plain HTTP inside the cluster,
+authenticated by the internal token, and what the broker releases is checked
+against a signed decision, so tampering in transit cannot make it send a
+credential. Where traffic must be encrypted in transit, run the cluster's
+mesh or CNI encryption.
+
+**Health.** The policy pod's readiness probe is `/ready`, which reads the
+policy tables with the pod's own role: a pod whose role or grants are wrong
+never becomes ready, instead of failing every decision. If the service is
+unreachable or unready the broker refuses calls with `503 policy_unavailable`
+and sends nothing upstream.
+
 ## Secrets
 
 Four config values have no safe default: the credential-encryption keyset
