@@ -227,6 +227,60 @@ async def emit_event_best_effort(
         logger.warning("emit_event_best_effort_failed", type=type)
 
 
+async def emit_decision_issued(
+    session: AsyncSession,
+    *,
+    jti: str,
+    agent_id: str,
+    actor_type: str,
+    credential_id: str,
+    api_vendor: str,
+    api_name: str,
+    api_version: str,
+    use_key: str | None = None,
+    credential_owner: str | None = None,
+    actor_name: str | None = None,
+    trace_id: str | None = None,
+) -> str:
+    """Emit the audit event for one signed delivery decision and return its ID.
+
+    Written by the policy decision point when it signs a decision, so the
+    record of what was *allowed* is made by the side that decides, and the
+    ``credential.accessed`` event the delivery side writes names its ``jti``.
+    Like that event it is not best-effort: a decision nobody recorded must not
+    be released, so a failure here fails the call. Carries only non-secret
+    identifiers. ``created_by`` is the credential's owner when known (as for
+    ``credential.accessed``), so owner-scoped reads show the owner and the
+    agent's owner the same decisions.
+    """
+    data: dict[str, str] = {
+        "decision_jti": jti,
+        "agent_id": agent_id,
+        "credential_id": credential_id,
+        "api_vendor": api_vendor,
+        "api_name": api_name,
+        "api_version": api_version,
+    }
+    if use_key is not None:
+        data["use_key"] = use_key
+    api = summary_text(
+        "/".join(part for part in (api_vendor, api_name, api_version) if part) or api_vendor
+    )
+    agent = summary_label(actor_name, agent_id)
+    credential = summary_label(None, credential_id)
+    return await emit_event(
+        session,
+        type=EventType.DECISION_ISSUED,
+        severity=EventSeverity.INFO,
+        summary=f"Policy released credential {credential} to {agent} for {api}",
+        created_by=credential_owner or agent_id,
+        trace_id=trace_id,
+        actor_id=agent_id,
+        actor_type=actor_type,
+        data=data,
+    )
+
+
 async def emit_credential_access(
     session: AsyncSession,
     *,

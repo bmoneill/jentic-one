@@ -639,6 +639,15 @@ async def test_credential_use_events_reach_the_credential_owner(
     )
     assert undecryptable.data == {"credential_id": _CRED_BAD, "api_vendor": _CRED_VENDOR}
 
+    # Each of the three calls was first approved by the PDP, which records the
+    # decision with the same subject as the access: the credential's owner.
+    decisions = (await _events_by_type(ctx, EventType.DECISION_ISSUED))[EventType.DECISION_ISSUED]
+    assert {d.data["credential_id"] for d in decisions} == {_CRED_OK, _CRED_BAD, _CRED_OAUTH}
+    for decision in decisions:
+        assert decision.actor_id == cross_owner.agent_id
+        assert decision.created_by == cross_owner.credential_owner_id
+        event_ids.add(decision.id)
+
     credential_owner = _user(cross_owner.credential_owner_id, "events:read")
     agent_owner = _user(cross_owner.agent_owner_id, "events:read")
     outsider = _user(_OTHER_SUB, "events:read")

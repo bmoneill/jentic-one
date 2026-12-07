@@ -223,6 +223,7 @@ class CredentialService:
             use_key=use_key,
             trace_id=trace_id,
             request=digest,
+            credential_owner=handle.created_by,
         )
         authorize = self._pdp.authorize_delivery
         decision = await self._mapped(

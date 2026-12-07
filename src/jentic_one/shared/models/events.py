@@ -32,6 +32,11 @@ class EventType:
     #: 48 hours; addressed to the agent's owner.
     CREDENTIAL_GRANT_EXPIRING = "credential_grant.expiring"
     CREDENTIAL_ACCESSED = "credential.accessed"
+    #: The policy decision point signed a decision to release one credential
+    #: for one call. Every ``credential.accessed`` names the ``jti`` of exactly
+    #: one of these; a decision that was never used (it failed verification or
+    #: the load) has no matching access.
+    DECISION_ISSUED = "policy.decision_issued"
     # A credential was created whose API scope covers no imported registry API
     # identity — the create succeeds (importing the API later is a legitimate
     # order of operations), but every execute through it would 403 with
@@ -197,6 +202,7 @@ class EventType:
             CREDENTIAL_GRANT_IDLE_EXPIRING,
             CREDENTIAL_GRANT_EXPIRING,
             CREDENTIAL_ACCESSED,
+            DECISION_ISSUED,
             CREDENTIAL_UNMATCHED_API,
             UPSTREAM_CIRCUIT_OPEN,
             JOB_FAILED_PERMANENTLY,
@@ -465,6 +471,7 @@ EVENT_TYPE_SEVERITIES: dict[str, frozenset[EventSeverity]] = {
     EventType.IMPORT_COMPLETED: frozenset({EventSeverity.INFO}),
     EventType.EXECUTION_COMPLETED: frozenset({EventSeverity.INFO}),
     EventType.CREDENTIAL_ACCESSED: frozenset({EventSeverity.INFO}),
+    EventType.DECISION_ISSUED: frozenset({EventSeverity.INFO}),
     EventType.CATALOG_UPDATE_AVAILABLE: frozenset({EventSeverity.INFO}),
     EventType.CATALOG_UPDATE_CONFLICTS_OVERLAY: frozenset({EventSeverity.INFO}),
     EventType.OVERLAY_DEPRECATED: frozenset({EventSeverity.INFO}),

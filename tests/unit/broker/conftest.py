@@ -22,3 +22,19 @@ def load_material_spy() -> Iterator[AsyncMock]:
         new_callable=AsyncMock,
     ) as spy:
         yield spy
+
+
+@pytest.fixture(autouse=True)
+def decision_issued_audit() -> Iterator[AsyncMock]:
+    """Stand in for the PDP's ``policy.decision_issued`` audit write.
+
+    Unit tests build a ``Context`` without an events table, the same reason
+    they patch ``emit_credential_access``. The write itself, and its join to
+    ``credential.accessed``, is covered by the broker integration tests.
+    """
+    with patch(
+        "jentic_one.broker.services.policy.pdp.emit_decision_issued",
+        new_callable=AsyncMock,
+        return_value="evt_decision",
+    ) as spy:
+        yield spy

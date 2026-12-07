@@ -56,7 +56,11 @@ async def seeded_agent_and_credential(
 
     async def _cleanup() -> None:
         async with integration_context.admin_db.session() as session:
-            await session.execute(delete(Event).where(Event.type == EventType.CREDENTIAL_ACCESSED))
+            await session.execute(
+                delete(Event).where(
+                    Event.type.in_([EventType.CREDENTIAL_ACCESSED, EventType.DECISION_ISSUED])
+                )
+            )
             await session.execute(
                 text("DELETE FROM actor_permission_grants WHERE actor_id = :id"), {"id": _AGENT}
             )
@@ -206,3 +210,17 @@ async def test_credential_access_names_the_decision_that_released_it(
     assert len(jtis) == 2
     assert all(isinstance(jti, str) and jti for jti in jtis)
     assert len(set(jtis)) == 2, "each access is released by its own decision"
+
+    # Acceptance: every access names exactly one policy decision, and the
+    # decision's own record (written by the PDP when it signed) names it back.
+    async with integration_context.admin_db.session() as session:
+        issued = (
+            (await session.execute(select(Event).where(Event.type == EventType.DECISION_ISSUED)))
+            .scalars()
+            .all()
+        )
+    issued_jtis = [event.data["decision_jti"] for event in issued]
+    assert sorted(issued_jtis) == sorted(jtis)
+    for event in issued:
+        assert event.data["credential_id"]
+        assert event.actor_id == _AGENT

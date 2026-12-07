@@ -206,6 +206,7 @@ class DeliveryRequestBody(BaseModel):
     allowed_credential_ids: list[str] | None = None
     use_key: str | None = None
     trace_id: str | None = None
+    credential_owner: str | None = None
     request: WireRequestDigest | None = None
     deadline_s: float | None = None
 
@@ -220,6 +221,7 @@ class DeliveryRequestBody(BaseModel):
             allowed_credential_ids=None if allowed is None else sorted(allowed),
             use_key=request.use_key,
             trace_id=request.trace_id,
+            credential_owner=request.credential_owner,
             request=WireRequestDigest.of(request.request),
             deadline_s=deadline_s,
         )
@@ -233,6 +235,7 @@ class DeliveryRequestBody(BaseModel):
             allowed_credential_ids=self.allowed_credential_ids,
             use_key=self.use_key,
             trace_id=self.trace_id,
+            credential_owner=self.credential_owner,
             request=None if self.request is None else self.request.to_digest(),
         )
 

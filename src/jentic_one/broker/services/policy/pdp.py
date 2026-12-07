@@ -37,6 +37,7 @@ from jentic_one.shared.broker.protocols import (
 )
 from jentic_one.shared.context import Context
 from jentic_one.shared.deadline import remaining_budget
+from jentic_one.shared.events import emit_decision_issued, valid_trace_id_or_none
 from jentic_one.shared.schemas import APIReference
 
 
@@ -62,6 +63,8 @@ class DeliveryRequest:
     use_key: str | None = None
     trace_id: str | None = None
     request: RequestDigest | None = None
+    #: Owner of the credential, for attributing the decision's audit event.
+    credential_owner: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -272,6 +275,21 @@ class InProcessPdp:
             request=request.request,
             ttl_seconds=None if budget is None else math.ceil(budget),
         )
+        async with self._ctx.admin_db.transaction() as session:
+            await emit_decision_issued(
+                session,
+                jti=jti,
+                agent_id=request.identity.sub,
+                actor_type=request.identity.actor_type.value,
+                credential_id=request.credential_id,
+                api_vendor=request.api.vendor,
+                api_name=request.api.name,
+                api_version=request.api.version,
+                use_key=request.use_key,
+                actor_name=request.identity.actor_name,
+                credential_owner=request.credential_owner,
+                trace_id=valid_trace_id_or_none(request.trace_id),
+            )
         return DeliveryDecision(
             token=token,
             jti=jti,
