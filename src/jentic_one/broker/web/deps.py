@@ -43,6 +43,7 @@ from jentic_one.shared.resilience import RateLimiter
 from jentic_one.shared.state.backend import StateBackendCapacityError
 from jentic_one.shared.web.auth import extract_credential
 from jentic_one.shared.web.deps import derive_origin, get_ctx
+from jentic_one.shared.web.ratelimit import client_rate_limit_key
 
 _logger = structlog.get_logger(__name__)
 
@@ -133,12 +134,39 @@ async def _record_auth_failure(actor_sub: str, request: Request) -> None:
     task.add_done_callback(_background_tasks.discard)
 
 
+async def _enforce_client_network_limit(request: Request) -> None:
+    """Spend the caller's network budget before its credential is checked.
+
+    The identity check is the one step the per-caller limit cannot protect: with a
+    remote policy service every unauthenticated request would cost a call to it.
+    The key is the client network only (nothing a caller sends unauthenticated is
+    safe to key on), found through ``X-Forwarded-For`` only from the configured
+    trusted proxies.
+    """
+    limiter: RateLimiter | None = getattr(request.app.state, "broker_client_rate_limiter", None)
+    if limiter is None:
+        return
+    trusted = getattr(request.app.state, "broker_client_trusted_proxies", ())
+    outcome = await limiter.acquire(client_rate_limit_key(request, trusted))
+    if outcome.allowed:
+        return
+    _rate_limited_total.add(1, {"actor_type": "unauthenticated"})
+    headers = outcome.headers()
+    headers["Retry-After"] = str(outcome.retry_after_s)
+    raise RateLimitExceededError(
+        detail="Rate limit exceeded for this network; retry after the indicated delay.",
+        type="rate_limit_exceeded",
+        headers=headers,
+    )
+
+
 async def require_broker_identity(request: Request) -> Identity:
     """Validate the credential (API key, JWT, or opaque token) and return the resolved identity.
 
     Raises Unauthorized if the credential is missing, unknown, revoked, or expired.
     """
     credential = extract_credential(request)
+    await _enforce_client_network_limit(request)
 
     validator: TokenValidator = request.app.state.broker_token_validator
     try:

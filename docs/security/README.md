@@ -232,6 +232,17 @@ identity *it* derived rather than one the broker names. A token revoked after
 the broker accepted it is refused by the service. The broker needs no token
 tables for this.
 
+Every unauthenticated request would otherwise cost a call to the service, so with
+`policy.mode: remote` the broker also limits requests per client network
+(IPv4 address, IPv6 /64) *before* it checks the bearer, by default 3000 a minute
+with a burst of 600, and answers `429` with `Retry-After` beyond that. It is a
+flood ceiling, not a quota: it counts every request from the network, valid
+bearer or not, so a large shared egress address needs a higher
+`broker.resilience.rate_limit.client_network.rpm`, and behind a reverse proxy
+its address has to be listed in `...client_network.trusted_proxies`, or every
+client shares the proxy's budget. `...client_network.enabled` forces it on or
+off whatever the mode.
+
 Calls that need a human's approval are filed by the service too. The broker
 seals the request with its own key and sends the service only that sealed copy
 and a fingerprint of the request (used to tell whether an identical call is

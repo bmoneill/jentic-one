@@ -5,9 +5,17 @@ from __future__ import annotations
 import ipaddress
 from typing import Annotated, Any, Literal
 
-from pydantic import BaseModel, BeforeValidator, ConfigDict, Field, field_validator
+from pydantic import (
+    BaseModel,
+    BeforeValidator,
+    ConfigDict,
+    Field,
+    PrivateAttr,
+    field_validator,
+)
 
 from jentic_one.shared.config._common import _csv_to_list
+from jentic_one.shared.config.auth import TrustedProxyNetwork, parse_trusted_proxy
 
 
 class UpstreamClientConfig(BaseModel):
@@ -122,6 +130,101 @@ class UpstreamClientConfig(BaseModel):
     )
 
 
+class ClientNetworkRateLimitConfig(BaseModel):
+    """Coarse per-network limit on the broker, before a caller is authenticated.
+
+    The per-caller limit cannot protect the step that identifies the caller: a
+    flood of invalid bearers is refused only after each one has been checked,
+    which with a remote policy service is a call to that service and a read of
+    its tokens. This limit is spent before that check, keyed on the caller's
+    network address (IPv4 address, IPv6 /64) because everything else in an
+    unauthenticated request is chosen by the caller. It is deliberately coarse:
+    a ceiling on what one network can ask of the identity check, not a quota.
+    """
+
+    enabled: bool | None = Field(
+        default=None,
+        description=(
+            "Limit requests per client network before authentication. Unset "
+            "(the default) turns it on when the policy service is remote "
+            "(``policy.mode: remote``), where each unauthenticated request costs a "
+            "call to that service, and off otherwise; ``true`` or ``false`` forces "
+            "it. Over the limit the broker answers 429 with ``Retry-After``."
+        ),
+    )
+    rpm: int = Field(
+        default=3000,
+        gt=0,
+        description=(
+            "Sustained requests per minute per client network (IPv4 address or IPv6 "
+            "/64). Generous on purpose: it is a flood ceiling, and every agent "
+            "behind one address shares it, so raise it for a large shared egress "
+            "IP and set ``trusted_proxies`` behind a proxy."
+        ),
+    )
+    burst: int = Field(
+        default=600,
+        gt=0,
+        description="Bucket capacity: the most requests one network can spend at once.",
+    )
+    trusted_proxies: list[str] = Field(
+        default_factory=list,
+        description=(
+            "Reverse proxies whose ``X-Forwarded-For`` is honoured when finding the "
+            "client network: IP addresses or CIDR networks (``10.0.0.0/8``), "
+            "matched against the socket address and each forwarded hop. Accepts a "
+            "YAML list or a comma-separated string. Empty means the socket address "
+            "is used as-is, so behind a reverse proxy every request carries the "
+            "proxy's address and all clients share one bucket: list the proxy "
+            "address or pod CIDR when deploying behind one."
+        ),
+    )
+
+    _trusted_networks_cache: tuple[tuple[str, ...], tuple[TrustedProxyNetwork, ...]] = PrivateAttr(
+        default=((), ())
+    )
+
+    @field_validator("trusted_proxies", mode="before")
+    @classmethod
+    def _split_trusted_proxies(cls, value: Any) -> Any:
+        return _csv_to_list(value) if isinstance(value, str) else value
+
+    @field_validator("trusted_proxies", mode="after")
+    @classmethod
+    def _validate_trusted_proxies(cls, value: list[str]) -> list[str]:
+        entries = [entry.strip() for entry in value]
+        for entry in entries:
+            try:
+                parse_trusted_proxy(entry)
+            except ValueError as exc:
+                raise ValueError(
+                    f"invalid broker.resilience.rate_limit.client_network.trusted_proxies "
+                    f"entry {entry!r}: expected an IP address or CIDR network "
+                    "(e.g. 10.0.0.0/8), without a zone ID"
+                ) from exc
+        return entries
+
+    def active(self, *, caller_limit_enabled: bool, policy_is_remote: bool) -> bool:
+        """Whether the limit is on: forced by ``enabled``, else when the policy service is remote.
+
+        Left unset it follows the per-caller limit's own switch, so turning rate
+        limiting off turns this off with it, and only where it matters.
+        """
+        if self.enabled is not None:
+            return self.enabled
+        return caller_limit_enabled and policy_is_remote
+
+    @property
+    def trusted_networks(self) -> tuple[TrustedProxyNetwork, ...]:
+        """The parsed ``trusted_proxies``, for ``client_ip`` matching (parsed once per list)."""
+        entries = tuple(self.trusted_proxies)
+        cached_entries, networks = self._trusted_networks_cache
+        if entries != cached_entries:
+            networks = tuple(parse_trusted_proxy(e) for e in entries)
+            self._trusted_networks_cache = (entries, networks)
+        return networks
+
+
 class RateLimitConfig(BaseModel):
     """Per-caller token-bucket rate limit.
 
@@ -149,6 +252,14 @@ class RateLimitConfig(BaseModel):
         description=(
             "Token-bucket capacity: the most requests a caller can spend at once. "
             "Also the ``RateLimit-Limit`` header value."
+        ),
+    )
+    client_network: ClientNetworkRateLimitConfig = Field(
+        default_factory=ClientNetworkRateLimitConfig,
+        description=(
+            "A coarse limit per client network, spent before the caller is "
+            "authenticated, so a flood of invalid bearers cannot exhaust the "
+            "identity check."
         ),
     )
 

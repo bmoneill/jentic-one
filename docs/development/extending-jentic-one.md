@@ -37,6 +37,18 @@ All Python registries are process-global and populated **at import time** (e.g.
 in your package's `__init__`) — call the `register_*` functions before
 `load_config()` / app construction runs.
 
+### Extensions and the policy service
+
+None of the seams above changes a policy decision: what an agent may call, which
+credential it is bound to and whether a call needs approval are decided by core
+code from the policy data, and none of these hooks feeds that path. The
+`policy` service (`JENTIC__APPS=policy`, used with `policy.mode: remote`) is
+therefore not extension-aware, and an extension needs nothing to run alongside
+it. Registrations are made by importing your package, so a process that does not
+import it (the stock `policy` image) never runs them; if you add a seam that
+does change decisions, the policy service must run your composition too, and
+that is its own change to the seam list.
+
 ## Composition workflow
 
 An integrator's composition root typically does the following, in order.

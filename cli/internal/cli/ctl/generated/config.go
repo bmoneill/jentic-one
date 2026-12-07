@@ -711,6 +711,70 @@ func (j *CircuitBreakerConfig) UnmarshalJSON(value []byte) error {
 	return nil
 }
 
+// Coarse per-network limit on the broker, before a caller is authenticated.
+//
+// The per-caller limit cannot protect the step that identifies the caller: a
+// flood of invalid bearers is refused only after each one has been checked,
+// which with a remote policy service is a call to that service and a read of
+// its tokens. This limit is spent before that check, keyed on the caller's
+// network address (IPv4 address, IPv6 /64) because everything else in an
+// unauthenticated request is chosen by the caller. It is deliberately coarse:
+// a ceiling on what one network can ask of the identity check, not a quota.
+type ClientNetworkRateLimitConfig struct {
+	// Bucket capacity: the most requests one network can spend at once.
+	Burst int `json:"burst" yaml:"burst" mapstructure:"burst"`
+
+	// Limit requests per client network before authentication. Unset (the default)
+	// turns it on when the policy service is remote (``policy.mode: remote``), where
+	// each unauthenticated request costs a call to that service, and off otherwise;
+	// ``true`` or ``false`` forces it. Over the limit the broker answers 429 with
+	// ``Retry-After``.
+	Enabled interface{} `json:"enabled,omitempty,omitzero" yaml:"enabled,omitempty" mapstructure:"enabled,omitempty"`
+
+	// Sustained requests per minute per client network (IPv4 address or IPv6 /64).
+	// Generous on purpose: it is a flood ceiling, and every agent behind one address
+	// shares it, so raise it for a large shared egress IP and set ``trusted_proxies``
+	// behind a proxy.
+	Rpm int `json:"rpm" yaml:"rpm" mapstructure:"rpm"`
+
+	// Reverse proxies whose ``X-Forwarded-For`` is honoured when finding the client
+	// network: IP addresses or CIDR networks (``10.0.0.0/8``), matched against the
+	// socket address and each forwarded hop. Accepts a YAML list or a comma-separated
+	// string. Empty means the socket address is used as-is, so behind a reverse proxy
+	// every request carries the proxy's address and all clients share one bucket:
+	// list the proxy address or pod CIDR when deploying behind one.
+	TrustedProxies []string `json:"trusted_proxies,omitempty,omitzero" yaml:"trusted_proxies,omitempty" mapstructure:"trusted_proxies,omitempty"`
+}
+
+type ClientNetworkRateLimitConfigEnabled_0 *bool
+
+// UnmarshalJSON implements json.Unmarshaler.
+func (j *ClientNetworkRateLimitConfig) UnmarshalJSON(value []byte) error {
+	var raw map[string]interface{}
+	if err := json.Unmarshal(value, &raw); err != nil {
+		return err
+	}
+	type Plain ClientNetworkRateLimitConfig
+	var plain Plain
+	if err := json.Unmarshal(value, &plain); err != nil {
+		return err
+	}
+	if v, ok := raw["burst"]; !ok || v == nil {
+		plain.Burst = 600
+	}
+	if 0 >= plain.Burst {
+		return fmt.Errorf("field %s: must be > %v", "burst", 0)
+	}
+	if v, ok := raw["rpm"]; !ok || v == nil {
+		plain.Rpm = 3000
+	}
+	if 0 >= plain.Rpm {
+		return fmt.Errorf("field %s: must be > %v", "rpm", 0)
+	}
+	*j = ClientNetworkRateLimitConfig(plain)
+	return nil
+}
+
 // Top-level application configuration.
 type ConfigSchemaJson struct {
 	// Admin corresponds to the JSON schema field "admin".
@@ -2864,6 +2928,10 @@ type RateLimitConfig struct {
 	// Token-bucket capacity: the most requests a caller can spend at once. Also the
 	// ``RateLimit-Limit`` header value.
 	Burst int `json:"burst" yaml:"burst" mapstructure:"burst"`
+
+	// A coarse limit per client network, spent before the caller is authenticated, so
+	// a flood of invalid bearers cannot exhaust the identity check.
+	ClientNetwork *ClientNetworkRateLimitConfig `json:"client_network,omitempty,omitzero" yaml:"client_network,omitempty" mapstructure:"client_network,omitempty"`
 
 	// Sustained refill rate of each caller's token bucket, in requests per minute.
 	DefaultRpm int `json:"default_rpm" yaml:"default_rpm" mapstructure:"default_rpm"`

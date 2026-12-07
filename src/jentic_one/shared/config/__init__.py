@@ -80,6 +80,7 @@ from jentic_one.shared.config.database import (
 )
 from jentic_one.shared.config.egress import (
     CircuitBreakerConfig,
+    ClientNetworkRateLimitConfig,
     ControlEgressConfig,
     EgressConfig,
     RateLimitConfig,
@@ -154,6 +155,7 @@ __all__ = [
     "BrokerResilienceConfig",
     "CatalogConfig",
     "CircuitBreakerConfig",
+    "ClientNetworkRateLimitConfig",
     "ConfigError",
     "ConnectConfig",
     "ControlConnectConfig",

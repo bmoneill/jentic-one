@@ -463,6 +463,48 @@
       "title": "CircuitBreakerConfig",
       "type": "object"
     },
+    "ClientNetworkRateLimitConfig": {
+      "description": "Coarse per-network limit on the broker, before a caller is authenticated.\n\nThe per-caller limit cannot protect the step that identifies the caller: a\nflood of invalid bearers is refused only after each one has been checked,\nwhich with a remote policy service is a call to that service and a read of\nits tokens. This limit is spent before that check, keyed on the caller's\nnetwork address (IPv4 address, IPv6 /64) because everything else in an\nunauthenticated request is chosen by the caller. It is deliberately coarse:\na ceiling on what one network can ask of the identity check, not a quota.",
+      "properties": {
+        "burst": {
+          "default": 600,
+          "description": "Bucket capacity: the most requests one network can spend at once.",
+          "exclusiveMinimum": 0,
+          "title": "Burst",
+          "type": "integer"
+        },
+        "enabled": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Limit requests per client network before authentication. Unset (the default) turns it on when the policy service is remote (``policy.mode: remote``), where each unauthenticated request costs a call to that service, and off otherwise; ``true`` or ``false`` forces it. Over the limit the broker answers 429 with ``Retry-After``.",
+          "title": "Enabled"
+        },
+        "rpm": {
+          "default": 3000,
+          "description": "Sustained requests per minute per client network (IPv4 address or IPv6 /64). Generous on purpose: it is a flood ceiling, and every agent behind one address shares it, so raise it for a large shared egress IP and set ``trusted_proxies`` behind a proxy.",
+          "exclusiveMinimum": 0,
+          "title": "Rpm",
+          "type": "integer"
+        },
+        "trusted_proxies": {
+          "description": "Reverse proxies whose ``X-Forwarded-For`` is honoured when finding the client network: IP addresses or CIDR networks (``10.0.0.0/8``), matched against the socket address and each forwarded hop. Accepts a YAML list or a comma-separated string. Empty means the socket address is used as-is, so behind a reverse proxy every request carries the proxy's address and all clients share one bucket: list the proxy address or pod CIDR when deploying behind one.",
+          "items": {
+            "type": "string"
+          },
+          "title": "Trusted Proxies",
+          "type": "array"
+        }
+      },
+      "title": "ClientNetworkRateLimitConfig",
+      "type": "object"
+    },
     "ConnectConfig": {
       "description": "Configuration for the OAuth connect flow.",
       "properties": {
@@ -1887,6 +1929,10 @@
           "description": "Token-bucket capacity: the most requests a caller can spend at once. Also the ``RateLimit-Limit`` header value.",
           "title": "Burst",
           "type": "integer"
+        },
+        "client_network": {
+          "$ref": "#/$defs/ClientNetworkRateLimitConfig",
+          "description": "A coarse limit per client network, spent before the caller is authenticated, so a flood of invalid bearers cannot exhaust the identity check."
         },
         "default_rpm": {
           "default": 600,

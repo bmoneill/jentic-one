@@ -120,6 +120,20 @@ def create_app(ctx: Context, container: AppContainer | None = None) -> FastAPI:
             RateLimiter(state, default_rpm=rl.default_rpm, burst=rl.burst) if rl.enabled else None
         )
 
+        # The coarse per-network limit spent before a caller is authenticated, so
+        # a flood of invalid bearers cannot exhaust the identity check. Unset
+        # means on exactly when that check is a call to the remote policy service.
+        cn = rl.client_network
+        client_limit_on = cn.active(
+            caller_limit_enabled=rl.enabled, policy_is_remote=ctx.config.policy.mode == "remote"
+        )
+        app.state.broker_client_rate_limiter = (
+            RateLimiter(state, default_rpm=cn.rpm, burst=cn.burst, namespace="client_network")
+            if client_limit_on
+            else None
+        )
+        app.state.broker_client_trusted_proxies = cn.trusted_networks
+
         # Idempotency-Key replay store over the same shared backend. When
         # disabled the provider yields None and the handler skips claim/replay.
         idem = ctx.config.broker.idempotency

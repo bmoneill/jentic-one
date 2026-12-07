@@ -359,6 +359,16 @@ against a signed decision, so tampering in transit cannot make it send a
 credential. Where traffic must be encrypted in transit, run the cluster's
 mesh or CNI encryption.
 
+**Flood limit.** In split mode the broker limits requests per client network
+before it checks a bearer (3000 a minute, burst 600), so a flood of invalid
+bearers cannot exhaust the policy service. Behind an ingress controller or
+gateway every request arrives from that proxy's address, so list it, or every
+client shares one budget: set
+`broker.extraEnv.JENTIC__BROKER__RESILIENCE__RATE_LIMIT__CLIENT_NETWORK__TRUSTED_PROXIES`
+to the proxy's address or pod CIDR (comma-separated), and raise
+`...CLIENT_NETWORK__RPM` if agents share one egress address
+([why](../security/README.md#database-roles)).
+
 **Health.** The policy pod's readiness probe is `/ready`, which reads the
 policy tables with the pod's own role: a pod whose role or grants are wrong
 never becomes ready, instead of failing every decision. If the service is

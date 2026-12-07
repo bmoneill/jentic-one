@@ -29,6 +29,7 @@ _EXPECTED_PUBLIC: frozenset[str] = frozenset(
         "BrokerResilienceConfig",
         "CatalogConfig",
         "CircuitBreakerConfig",
+        "ClientNetworkRateLimitConfig",
         "ConfigError",
         "ConnectConfig",
         "ControlConnectConfig",
