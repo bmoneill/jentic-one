@@ -16,7 +16,7 @@ from collections.abc import Mapping
 
 import httpx
 import structlog
-from pydantic import BaseModel, ValidationError
+from pydantic import BaseModel, SecretStr, ValidationError
 
 from jentic_one.broker.core.errors import PolicyUnavailableError
 from jentic_one.broker.services.policy.authorization import ExecutionAuthorization
@@ -24,10 +24,13 @@ from jentic_one.broker.services.policy.pdp import DeliveryDecision, DeliveryRequ
 from jentic_one.broker.services.policy.wire import (
     DELIVERY_PATH,
     EXECUTION_PATH,
+    IDENTITY_PATH,
     DeliveryOutcome,
     DeliveryRequestBody,
     ExecutionOutcome,
     ExecutionRequest,
+    IdentityOutcome,
+    IdentityRequest,
     WireError,
 )
 from jentic_one.shared.auth.identity import Identity
@@ -39,6 +42,12 @@ from jentic_one.shared.tracing import instrument_outbound_client
 _logger = structlog.get_logger(__name__)
 
 _RETRY_AFTER_S = "1"
+
+
+def _presented(identity: Identity) -> str | None:
+    """The bearer ``identity`` was authenticated with, to forward for the service to re-check."""
+    secret = identity.presented_credential
+    return None if secret is None else secret.get_secret_value()
 
 
 def _unavailable(reason: str) -> PolicyUnavailableError:
@@ -77,6 +86,24 @@ class RemotePdp:
     async def aclose(self) -> None:
         await self._client.aclose()
 
+    async def resolve_access_token(self, token: str) -> Identity | None:
+        """Ask the service who ``token`` is; ``None`` when it does not authenticate.
+
+        Satisfies the token resolver the broker's edge caches, so a remote-mode
+        broker validates agents without any token table of its own. The identity
+        carries the token it was authenticated with, for the decision requests
+        that follow.
+        """
+        budget = remaining_budget()
+        outcome = await self._post(
+            IDENTITY_PATH, IdentityRequest(credential=token), IdentityOutcome, budget
+        )
+        if outcome.outcome == "rejected":
+            return None
+        if outcome.identity is None:
+            raise _unavailable("malformed_outcome")
+        return outcome.identity.model_copy(update={"presented_credential": SecretStr(token)})
+
     async def authorize_execution(
         self,
         *,
@@ -98,6 +125,7 @@ class RemotePdp:
         budget = remaining_budget()
         body = ExecutionRequest(
             identity=identity,
+            agent_credential=_presented(identity),
             api=api,
             operation_id=operation_id,
             method=method,
@@ -124,7 +152,9 @@ class RemotePdp:
 
     async def authorize_delivery(self, request: DeliveryRequest) -> DeliveryDecision | RenewalHold:
         budget = remaining_budget()
-        body = DeliveryRequestBody.of(request, deadline_s=budget)
+        body = DeliveryRequestBody.of(
+            request, deadline_s=budget, agent_credential=_presented(request.identity)
+        )
         outcome = await self._post(DELIVERY_PATH, body, DeliveryOutcome, budget)
         if outcome.outcome == "denied":
             raise self._denial(outcome.error)

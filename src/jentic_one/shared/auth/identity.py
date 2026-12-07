@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from datetime import datetime
 
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, ConfigDict, Field, SecretStr
 
 from jentic_one.shared.models import ActorType
 from jentic_one.shared.models.actors import Origin
@@ -77,3 +77,9 @@ class Identity(BaseModel):
     auth_token_sha256: str | None = None
     auth_method: str | None = None
     session_generation: int | None = None
+    # The bearer this identity was authenticated with, set by the broker edge
+    # when a ``policy`` service authenticates agents itself: the broker
+    # forwards it with each decision request so the service re-derives the
+    # identity instead of trusting the broker's claim. Never serialized, never
+    # shown, and absent for identities rebuilt from a job.
+    presented_credential: SecretStr | None = Field(default=None, exclude=True, repr=False)

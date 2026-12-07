@@ -225,11 +225,18 @@ nothing is sent upstream and no credential is read. Keep the service reachable
 only from the broker: the internal token is a second factor beside network
 isolation, not a substitute for it.
 
-Limits of this first remote release: the broker still validates the agent's
-token itself and tells the service who the caller is, and it still reads the
-databases a decision uses for held and queued calls, so a compromised broker is
-not yet cut off from the policy data. Per-surface database roles, moving token
-validation into the service, mutual TLS and split key custody follow.
+In `remote` mode the service authenticates agents itself. The broker asks it
+who a bearer token belongs to (and keeps the answer for a few seconds), and
+sends the token with each decision request, so the service decides for the
+identity *it* derived rather than one the broker names. A token revoked after
+the broker accepted it is refused by the service. The broker needs no token
+tables for this.
+
+Limits of this release: the broker still files held calls and re-checks queued
+work against the databases a decision uses, and a queued call's identity is
+rebuilt by the broker's worker, so a compromised broker is not yet cut off from
+the policy data. Per-surface database roles, moving held and queued calls into
+the service, mutual TLS and split key custody follow.
 
 ### Feeding the encryption key with `material_file` — two worked patterns
 

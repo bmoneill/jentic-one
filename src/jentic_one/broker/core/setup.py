@@ -12,7 +12,11 @@ from jentic_one.broker.core.delivery_decision import (
     configured_decision_verifier,
     in_process_decision_keys,
 )
-from jentic_one.broker.core.token_validation import CachedActorStatus, CachedTokenValidator
+from jentic_one.broker.core.token_validation import (
+    CachedActorStatus,
+    CachedTokenValidator,
+    TokenValidator,
+)
 from jentic_one.broker.repos import (
     ActorStatusResolver,
     AgentRuleEvaluator,
@@ -169,8 +173,22 @@ def build_policy_components(ctx: Context, signer: DecisionSigner) -> PolicyCompo
     )
 
 
-def install_broker_auth(app: FastAPI, ctx: Context) -> None:
-    """Wire token validation and credential-binding enforcement onto app state."""
+@dataclass(frozen=True, slots=True)
+class TokenValidation:
+    """Agent token validation and the caches behind it, for one process."""
+
+    validator: TokenValidator
+    opaque: CachedTokenValidator
+    api_key: CachedTokenValidator | None
+    actor_status: CachedActorStatus | None
+
+
+def build_token_validation(ctx: Context) -> TokenValidation:
+    """Build the validators for API keys, JWTs and opaque tokens, with their caches.
+
+    Used by the process that authenticates agents: the broker in-process, or
+    the ``policy`` service when the broker delegates to it.
+    """
     resolver = InProcessTokenResolver(ctx.admin_db)
     opaque = CachedTokenValidator(
         resolver=resolver,
@@ -203,22 +221,38 @@ def install_broker_auth(app: FastAPI, ctx: Context) -> None:
         api_key=api_key_cached,
         jwt=jwt_validator,
     )
-    app.state.broker_token_validator = triple
-    app.state.broker_api_key_resolver = api_key_resolver
+    return TokenValidation(
+        validator=triple, opaque=opaque, api_key=api_key_cached, actor_status=actor_status
+    )
 
+
+def install_broker_auth(app: FastAPI, ctx: Context) -> None:
+    """Wire token validation and credential-binding enforcement onto app state."""
     policy = ctx.config.policy
     if policy.mode == "remote":
         # The decision is made by the ``policy`` service: nothing of its policy
         # data or caches lives here, and the verifier pins the service's keys.
         components = None
-        pdp: PolicyDecisionPoint = RemotePdp.from_config(policy)
+        remote = RemotePdp.from_config(policy)
+        pdp: PolicyDecisionPoint = remote
         decision_verifier = configured_decision_verifier(policy)
+        # The service authenticates agents; the broker keeps a short cache of
+        # its answers, so the extra hop is not paid per call. It holds no token
+        # table and no actor-status reader.
+        remote_identity = CachedTokenValidator(
+            resolver=remote, cache_ttl_seconds=ctx.config.broker.resolve_cache_ttl_seconds
+        )
+        tokens = TokenValidation(
+            validator=remote_identity, opaque=remote_identity, api_key=None, actor_status=None
+        )
     else:
+        tokens = build_token_validation(ctx)
         signer, decision_verifier = in_process_decision_keys()
         components = build_policy_components(ctx, signer)
         pdp = components.pdp
         app.state.broker_agent_rule_evaluator = components.rule_evaluator
         app.state.broker_credential_deriver = components.credential_deriver
+    app.state.broker_token_validator = tokens.validator
     app.state.broker_pdp = pdp
     app.state.broker_decision_verifier = decision_verifier
     # The one service router and worker both inject through: the same PDP, and
@@ -228,9 +262,9 @@ def install_broker_auth(app: FastAPI, ctx: Context) -> None:
     )
 
     invalidator = BrokerCacheInvalidator(
-        opaque=opaque,
-        api_key=api_key_cached,
-        actor_status=actor_status,
+        opaque=tokens.opaque,
+        api_key=tokens.api_key,
+        actor_status=tokens.actor_status,
         rule_evaluator=None if components is None else components.rule_evaluator,
         credential_deriver=None if components is None else components.caching_deriver,
     )
@@ -238,7 +272,7 @@ def install_broker_auth(app: FastAPI, ctx: Context) -> None:
     ctx.register_broker_cache_invalidator(invalidator)
 
     async def _verify_token(token: str, request: Request) -> Identity:
-        return await triple.validate(token)
+        return await tokens.validator.validate(token)
 
     app.state.verify_token = _verify_token
 

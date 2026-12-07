@@ -21,7 +21,7 @@ from jentic_one.broker.adapters.runners.registry import RunnerRegistry
 from jentic_one.broker.core.errors import RateLimitExceededError
 from jentic_one.broker.core.proxy_headers import reconstruct_upstream_url
 from jentic_one.broker.core.server_timing import ServerTimingStage, stage_end, stage_start
-from jentic_one.broker.services.auth import CompositeTokenValidator
+from jentic_one.broker.core.token_validation import TokenValidator
 from jentic_one.broker.services.credentials.orchestrator import CredentialService
 from jentic_one.broker.services.idempotency import SharedStateIdempotencyStore
 from jentic_one.broker.services.jobs import BrokerJobService
@@ -140,7 +140,7 @@ async def require_broker_identity(request: Request) -> Identity:
     """
     credential = extract_credential(request)
 
-    validator: CompositeTokenValidator = request.app.state.broker_token_validator
+    validator: TokenValidator = request.app.state.broker_token_validator
     try:
         resolved = await validator.validate(credential)
     except TokenValidationError as exc:

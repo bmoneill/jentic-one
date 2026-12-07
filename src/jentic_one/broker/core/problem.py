@@ -17,6 +17,7 @@ from typing import Any
 from jentic_one.broker.core.directives import AgentDirective
 from jentic_one.broker.core.errors import (
     ActionDeniedError,
+    AgentAuthenticationFailedError,
     AmbiguousCredentialMatchError,
     ApprovalHoldUnavailableError,
     ApprovalPendingLimitError,
@@ -100,6 +101,7 @@ STATUS_BY_ERROR: dict[type[BrokerError], int] = {
     CredentialNeedsReconnectError: 424,
     CredentialEncryptionUnavailableError: 503,
     CredentialEncryptionAccessDeniedError: 503,
+    AgentAuthenticationFailedError: 401,
     DeliveryDecisionRejectedError: 503,
     PolicyUnavailableError: 503,
     CredentialRefreshTransientError: 502,

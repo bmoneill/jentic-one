@@ -28,6 +28,7 @@ from jentic_one.broker.core.delivery_decision import (
 from jentic_one.broker.core.directives import AgentDirective
 from jentic_one.broker.core.errors import (
     ActionDeniedError,
+    AgentAuthenticationFailedError,
     CredentialBindingExpiredError,
     CredentialNotProvisionedError,
     PolicyUnavailableError,
@@ -42,6 +43,7 @@ from jentic_one.broker.services.policy.pdp import (
 from jentic_one.broker.services.policy.wire import WireError
 from jentic_one.broker.web.errors import install_broker_error_handlers
 from jentic_one.policy.web.routers import decisions
+from jentic_one.shared.auth.errors import TokenValidationError
 from jentic_one.shared.auth.identity import Identity
 from jentic_one.shared.broker.protocols import RuleVerdict
 from jentic_one.shared.config import PolicyConfig
@@ -58,6 +60,9 @@ _AGENT = Identity(
     permissions=["broker:execute"],
     auth_token_sha256="ab" * 32,
 )
+_BEARER = "agent-bearer"  # pragma: allowlist secret
+# What the broker holds after the service authenticated the agent's bearer.
+_PRESENTED = _AGENT.model_copy(update={"presented_credential": SecretStr(_BEARER)})
 _HANDLE = CredentialHandle(
     credential_id="cred_remote",
     name="payments-key",
@@ -67,6 +72,15 @@ _HANDLE = CredentialHandle(
     provider="api.example.com",
     server_variables={"region": "eu"},
 )
+
+
+class _ScriptedValidator:
+    """The service's token validator: it knows one agent bearer."""
+
+    async def validate(self, token: str) -> Identity:
+        if token != _BEARER:
+            raise TokenValidationError("unknown_token")
+        return _AGENT
 
 
 class _ScriptedPdp:
@@ -121,6 +135,7 @@ def _policy_app(pdp: _ScriptedPdp, *, token: str | None = _TOKEN) -> FastAPI:
     app.include_router(decisions.router)
     install_broker_error_handlers(app)
     app.state.policy_pdp = pdp
+    app.state.policy_token_validator = _ScriptedValidator()
     app.state.policy_internal_token = None if token is None else SecretStr(token)
     return app
 
@@ -151,7 +166,7 @@ def keys() -> tuple[DecisionSigner, DecisionVerifier]:
 
 def _execute_kwargs(**overrides: Any) -> dict[str, Any]:
     kwargs: dict[str, Any] = {
-        "identity": _AGENT,
+        "identity": _PRESENTED,
         "api": _API,
         "operation_id": "op_charge",
         "method": "POST",
@@ -413,3 +428,83 @@ def test_the_client_presents_the_internal_token_and_never_follows_redirects() ->
         "redirects": False,
         "base": "http://policy:8080",
     }
+
+
+async def test_the_service_decides_for_the_identity_it_derives_from_the_bearer(
+    keys: tuple[DecisionSigner, DecisionVerifier],
+) -> None:
+    """A broker that claims another identity does not change who the decision is for."""
+    pdp = _ScriptedPdp(keys[0])
+    forged = Identity(
+        sub="agnt_forged",
+        actor_type=ActorType.AGENT,
+        permissions=["broker:execute", "admin:everything"],
+        presented_credential=SecretStr(_BEARER),
+    )
+    async with _remote(pdp) as remote:
+        await remote.authorize_execution(**_execute_kwargs(identity=forged))
+        await remote.authorize_delivery(_delivery_request(identity=forged, use_key=None))
+
+    assert [
+        asked["identity"].sub if isinstance(asked, dict) else asked.identity.sub
+        for asked in pdp.asked
+    ] == [
+        _AGENT.sub,
+        _AGENT.sub,
+    ]
+
+
+async def test_a_bearer_the_service_does_not_accept_is_refused_before_any_decision(
+    keys: tuple[DecisionSigner, DecisionVerifier],
+) -> None:
+    """The token was revoked after the broker accepted it: the call is a 401, not a 503."""
+    pdp = _ScriptedPdp(keys[0])
+    revoked = _AGENT.model_copy(update={"presented_credential": SecretStr("revoked-bearer")})
+    async with _remote(pdp) as remote:
+        with pytest.raises(AgentAuthenticationFailedError):
+            await remote.authorize_execution(**_execute_kwargs(identity=revoked))
+        with pytest.raises(AgentAuthenticationFailedError):
+            await remote.authorize_delivery(_delivery_request(identity=revoked, use_key=None))
+
+    assert pdp.asked == []
+
+
+async def test_an_execution_with_no_bearer_is_refused(
+    keys: tuple[DecisionSigner, DecisionVerifier],
+) -> None:
+    pdp = _ScriptedPdp(keys[0])
+    async with _remote(pdp) as remote:
+        with pytest.raises(AgentAuthenticationFailedError):
+            await remote.authorize_execution(**_execute_kwargs(identity=_AGENT))
+
+    assert pdp.asked == []
+
+
+async def test_only_queued_delivery_may_go_without_a_bearer(
+    keys: tuple[DecisionSigner, DecisionVerifier],
+) -> None:
+    pdp = _ScriptedPdp(keys[0])
+    async with _remote(pdp) as remote:
+        with pytest.raises(AgentAuthenticationFailedError):
+            await remote.authorize_delivery(_delivery_request(use_key=None))
+        queued = await remote.authorize_delivery(_delivery_request(use_key="job_1"))
+
+    assert isinstance(queued, DeliveryDecision)
+    assert len(pdp.asked) == 1
+
+
+async def test_the_service_authenticates_a_bearer_and_keeps_it_on_the_identity(
+    keys: tuple[DecisionSigner, DecisionVerifier],
+) -> None:
+    async with _remote(_ScriptedPdp(keys[0])) as remote:
+        identity = await remote.resolve_access_token(_BEARER)
+        assert await remote.resolve_access_token("not-a-token") is None
+
+    assert identity is not None
+    assert identity.sub == _AGENT.sub
+    assert identity.auth_token_sha256 == _AGENT.auth_token_sha256
+    assert identity.presented_credential is not None
+    assert identity.presented_credential.get_secret_value() == _BEARER
+    # It never leaves the process in a serialized identity.
+    assert _BEARER not in identity.model_dump_json()
+    assert _BEARER not in repr(identity)

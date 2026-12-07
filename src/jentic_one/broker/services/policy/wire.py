@@ -1,6 +1,10 @@
 """The policy decision protocol on the wire: what the broker and a ``policy`` service exchange.
 
-Two requests, both JSON over the service's internal API:
+Three requests, all JSON over the service's internal API:
+
+* **identity** (``/internal/v1/identity``): authenticate an agent's bearer and
+  return the identity it stands for. The service validates tokens itself, so
+  the broker needs no token tables;
 
 * **execution** (``/internal/v1/decisions/execution``): authorize one call —
   derive the caller's bindings, select a credential, apply the rules;
@@ -46,6 +50,7 @@ from jentic_one.shared.schemas import APIReference
 
 EXECUTION_PATH = "/internal/v1/decisions/execution"
 DELIVERY_PATH = "/internal/v1/decisions/delivery"
+IDENTITY_PATH = "/internal/v1/identity"
 
 #: Instance attributes that carry state beyond the base error's constructor
 #: arguments, and survive the wire when they are plain values.
@@ -146,10 +151,29 @@ class WireRequestDigest(BaseModel):
         return RequestDigest(method=self.method, url=self.url, body_sha256=self.body_sha256)
 
 
+class IdentityRequest(BaseModel):
+    """An agent's bearer, for the service to authenticate."""
+
+    credential: str
+
+
+class IdentityOutcome(BaseModel):
+    """Whether the bearer authenticated, and as whom."""
+
+    outcome: Literal["authenticated", "rejected"]
+    identity: Identity | None = None
+
+
 class ExecutionRequest(BaseModel):
-    """``authorize_execution``'s arguments; ``deadline_s`` is the caller's remaining budget."""
+    """``authorize_execution``'s arguments; ``deadline_s`` is the caller's remaining budget.
+
+    ``agent_credential`` is the bearer the agent presented. When it is set the
+    service authenticates it itself and decides for *that* identity; the
+    ``identity`` the broker also sent is ignored.
+    """
 
     identity: Identity
+    agent_credential: str | None = None
     api: APIReference
     operation_id: str | None
     method: str
@@ -197,9 +221,16 @@ class ExecutionOutcome(BaseModel):
 
 
 class DeliveryRequestBody(BaseModel):
-    """A :class:`DeliveryRequest` on the wire; ``deadline_s`` is the caller's remaining budget."""
+    """A :class:`DeliveryRequest` on the wire; ``deadline_s`` is the caller's remaining budget.
+
+    ``agent_credential`` is as on :class:`ExecutionRequest`. Only queued work
+    (``use_key`` set) has none: a job outlives the request's bearer, so its
+    identity is rebuilt by the broker's worker until ``kind: queued`` moves
+    that behind the service too.
+    """
 
     identity: Identity
+    agent_credential: str | None = None
     api: APIReference
     credential_id: str
     binding: str
@@ -211,10 +242,17 @@ class DeliveryRequestBody(BaseModel):
     deadline_s: float | None = None
 
     @classmethod
-    def of(cls, request: DeliveryRequest, *, deadline_s: float | None) -> DeliveryRequestBody:
+    def of(
+        cls,
+        request: DeliveryRequest,
+        *,
+        deadline_s: float | None,
+        agent_credential: str | None = None,
+    ) -> DeliveryRequestBody:
         allowed: Collection[str] | None = request.allowed_credential_ids
         return cls(
             identity=request.identity,
+            agent_credential=agent_credential,
             api=request.api,
             credential_id=request.credential_id,
             binding=request.binding,

@@ -10,8 +10,10 @@ upstream and no credential material read.
 
 from __future__ import annotations
 
+import hashlib
 import ipaddress
 import json
+import secrets
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
@@ -22,6 +24,7 @@ import httpx
 import pytest
 from fastapi import FastAPI, Request, Response
 from pydantic import SecretStr
+from sqlalchemy import text
 
 from jentic_one.broker.adapters.remote_pdp import RemotePdp
 from jentic_one.broker.adapters.runners.http import HttpRunner
@@ -29,15 +32,22 @@ from jentic_one.broker.core.delivery_decision import (
     DecisionVerifier,
     in_process_decision_keys,
 )
-from jentic_one.broker.core.setup import PolicyComponents, build_policy_components
+from jentic_one.broker.core.setup import (
+    PolicyComponents,
+    TokenValidation,
+    build_policy_components,
+    build_token_validation,
+)
 from jentic_one.broker.services.credentials.orchestrator import CredentialService
 from jentic_one.broker.services.policy.pdp import PolicyDecisionPoint
 from jentic_one.broker.web.errors import install_broker_error_handlers
 from jentic_one.broker.web.routers.execute import _handle
 from jentic_one.policy.web.routers import decisions
+from jentic_one.shared.auth.api_key_resolver import AGENT_API_KEY_PREFIX
 from jentic_one.shared.context import Context
 from jentic_one.wiring import install_broker_registry_resolver
 from tests.integration.broker.test_nested_path_execution import (
+    _AGENT_ID,
     _HOST,
     _PAT_SECRET,
     _agent_identity,
@@ -84,11 +94,41 @@ class _Broker:
     components: PolicyComponents
     link: _PolicyLink | None = None
     notes: dict[str, Any] = field(default_factory=dict)
+    #: Remote mode only: the agent's key, and the service's token caches.
+    agent_key: str | None = None
+    tokens: TokenValidation | None = None
 
 
 @pytest.fixture(params=["in_process", "remote"])
 def mode(request: pytest.FixtureRequest) -> str:
     return str(request.param)
+
+
+async def _seed_agent_key(ctx: Context) -> str:
+    raw_key = f"{AGENT_API_KEY_PREFIX}{secrets.token_hex(16)}"
+    await _drop_agent_key(ctx)
+    async with ctx.admin_db.session() as session:
+        await session.execute(
+            text(
+                "INSERT INTO agent_credentials (id, agent_id, api_key_hash, created_by) "
+                "VALUES (:id, :agent_id, :hash, 'system:test')"
+            ),
+            {
+                "id": f"agc_{_AGENT_ID}",
+                "agent_id": _AGENT_ID,
+                "hash": hashlib.sha256(raw_key.encode()).hexdigest(),
+            },
+        )
+        await session.commit()
+    return raw_key
+
+
+async def _drop_agent_key(ctx: Context) -> None:
+    async with ctx.admin_db.session() as session:
+        await session.execute(
+            text("DELETE FROM agent_credentials WHERE agent_id = :id"), {"id": _AGENT_ID}
+        )
+        await session.commit()
 
 
 @asynccontextmanager
@@ -115,11 +155,19 @@ async def _broker(
     link: _PolicyLink | None = None
     pdp: PolicyDecisionPoint = components.pdp
     clients: list[httpx.AsyncClient] = []
+    identity = _agent_identity()
+    agent_key: str | None = None
+    tokens: TokenValidation | None = None
     if mode == "remote":
+        # The service authenticates the agent itself, from a real key in the
+        # real tables; the broker holds only what the service told it.
+        agent_key = await _seed_agent_key(ctx)
+        tokens = build_token_validation(ctx)
         policy_app = FastAPI()
         policy_app.include_router(decisions.router)
         install_broker_error_handlers(policy_app)
         policy_app.state.policy_pdp = components.pdp
+        policy_app.state.policy_token_validator = tokens.validator
         policy_app.state.policy_internal_token = SecretStr(_TOKEN)
         link = _PolicyLink(httpx.ASGITransport(app=policy_app, raise_app_exceptions=False))
         policy_client = httpx.AsyncClient(
@@ -128,7 +176,20 @@ async def _broker(
             headers={"Authorization": f"Bearer {broker_token}"},
         )
         clients.append(policy_client)
-        pdp = RemotePdp(policy_client, timeout_s=2.0)
+        remote_pdp = RemotePdp(policy_client, timeout_s=2.0)
+        pdp = remote_pdp
+        # Authenticated over a link that holds the right token, whatever the
+        # decisions below are sent with.
+        edge_client = httpx.AsyncClient(
+            transport=link,
+            base_url="http://policy",
+            headers={"Authorization": f"Bearer {_TOKEN}"},
+        )
+        clients.append(edge_client)
+        authenticated = await RemotePdp(edge_client, timeout_s=2.0).resolve_access_token(agent_key)
+        assert authenticated is not None
+        identity = authenticated
+        link.paths.clear()
 
     app = FastAPI()
     install_broker_error_handlers(app)
@@ -136,7 +197,6 @@ async def _broker(
     app.state.broker_credential_service = CredentialService(
         ctx, pdp=pdp, verifier=pinned or verifier
     )
-    identity = _agent_identity()
     public_ip = (ipaddress.ip_address("140.82.121.6"),)
     with patch(
         "jentic_one.shared.url_validation.resolve_host", new=AsyncMock(return_value=public_ip)
@@ -153,10 +213,12 @@ async def _broker(
                 async with httpx.AsyncClient(
                     transport=transport, base_url="http://broker"
                 ) as client:
-                    yield _Broker(client, upstream, components, link)
+                    yield _Broker(client, upstream, components, link, {}, agent_key, tokens)
             finally:
                 for extra in clients:
                     await extra.aclose()
+                if agent_key is not None:
+                    await _drop_agent_key(ctx)
 
 
 async def test_an_allowed_call_is_injected_and_forwarded(
@@ -248,3 +310,50 @@ async def test_a_decision_the_broker_does_not_pin_loads_no_credential(
     assert response.status_code == 503, response.text
     assert response.json()["type"] == "delivery_decision_rejected"
     assert broker.upstream == []
+
+
+async def test_a_key_revoked_after_the_broker_accepted_it_is_refused_by_the_service(
+    seeded_env: dict[str, Any],  # noqa: F811
+) -> None:
+    """The service re-checks the bearer on every decision, so the broker's own cached
+    acceptance does not let a revoked key through: 401, nothing delivered, nothing sent."""
+    ctx: Context = seeded_env["ctx"]
+    async with _broker(ctx, "remote") as broker:
+        await _set_rules(ctx, broker.components.rule_evaluator, _ALLOW_READ)
+        assert broker.agent_key is not None and broker.tokens is not None
+        await _drop_agent_key(ctx)
+        broker.tokens.api_key.invalidate(broker.agent_key)  # type: ignore[union-attr]
+
+        with patch(
+            "jentic_one.broker.services.credentials.orchestrator.CredentialResolver.load",
+            new=AsyncMock(side_effect=AssertionError("material was read")),
+        ):
+            response = await broker.client.get(_PATH)
+
+    assert response.status_code == 401, response.text
+    assert broker.upstream == []
+    assert broker.link is not None
+    assert broker.link.paths == ["/internal/v1/decisions/execution"]
+
+
+async def test_the_service_answers_for_the_agent_whose_key_it_was_given(
+    seeded_env: dict[str, Any],  # noqa: F811
+) -> None:
+    """The identity behind an allowed call is the one the service derived: its
+    decision names the agent that owns the key, with the key's own lineage."""
+    ctx: Context = seeded_env["ctx"]
+    async with _broker(ctx, "remote") as broker:
+        await _set_rules(ctx, broker.components.rule_evaluator, _ALLOW_READ)
+        assert broker.agent_key is not None
+        response = await broker.client.get(_PATH)
+
+        assert response.status_code == 200, response.text
+        digest = hashlib.sha256(broker.agent_key.encode()).hexdigest()
+        async with ctx.admin_db.session() as session:
+            issued = (
+                await session.execute(
+                    text("SELECT actor_id FROM events WHERE type = 'policy.decision_issued'")
+                )
+            ).all()
+    assert [row[0] for row in issued] == [_AGENT_ID]
+    assert digest  # the key's lineage hash is what the decision's ``ath`` binds

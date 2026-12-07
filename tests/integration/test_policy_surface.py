@@ -10,14 +10,27 @@ from __future__ import annotations
 import httpx
 import pytest
 from cryptography.hazmat.primitives.asymmetric import ec
-from cryptography.hazmat.primitives.serialization import Encoding, NoEncryption, PrivateFormat
+from cryptography.hazmat.primitives.serialization import (
+    Encoding,
+    NoEncryption,
+    PrivateFormat,
+    PublicFormat,
+)
+from fastapi import FastAPI
 from pydantic import SecretStr
 
 from jentic_one.broker.adapters.remote_pdp import RemotePdp
-from jentic_one.broker.core.errors import BrokerError
+from jentic_one.broker.core.errors import AgentAuthenticationFailedError
+from jentic_one.broker.core.setup import install_broker_auth
+from jentic_one.broker.core.token_validation import CachedTokenValidator
 from jentic_one.composition import build_app, build_context
 from jentic_one.shared.auth.identity import Identity
-from jentic_one.shared.config import AppConfig, PolicyConfig, SigningKeyConfig
+from jentic_one.shared.config import (
+    AppConfig,
+    DecisionVerificationKeyConfig,
+    PolicyConfig,
+    SigningKeyConfig,
+)
 from jentic_one.shared.models import ActorType
 from jentic_one.shared.schemas import APIReference
 
@@ -65,8 +78,7 @@ async def test_the_policy_surface_decides_over_its_internal_api(
                 await client.post("/internal/v1/decisions/delivery", json=body, headers=wrong)
             ).status_code == 401
 
-            # With the token, an agent with no bindings is a decided denial (an
-            # outcome), read from the real admin and control databases.
+            # With the token the service answers, from the real admin databases.
             remote = RemotePdp(
                 httpx.AsyncClient(
                     transport=transport,
@@ -75,20 +87,31 @@ async def test_the_policy_surface_decides_over_its_internal_api(
                 ),
                 timeout_s=5,
             )
-            with pytest.raises(BrokerError) as denied:
-                await remote.authorize_execution(
-                    identity=Identity(sub="agnt_nobody", actor_type=ActorType.AGENT),
-                    api=APIReference(vendor="nowhere.example", name="none", version="1"),
-                    operation_id=None,
-                    method="GET",
-                    path="/x",
-                    instance="/x",
-                )
-            assert denied.value.type != "policy_unavailable"
-            assert type(denied.value).__name__ in {
-                "CredentialNotProvisionedError",
-                "ActionDeniedError",
-            }
+            # The service authenticates agents itself: a key it does not know
+            # is a decided rejection (an outcome), not an outage...
+            assert await remote.resolve_access_token("jak_not-a-key") is None
+            assert (
+                await client.post("/internal/v1/identity", json={"credential": "jak_x"})
+            ).status_code == 401
+            # ...and a decision asked for with no bearer, or one that does not
+            # authenticate, is refused as unauthenticated, whoever the broker says it is.
+            for claimed in (
+                Identity(sub="agnt_nobody", actor_type=ActorType.AGENT),
+                Identity(
+                    sub="agnt_nobody",
+                    actor_type=ActorType.AGENT,
+                    presented_credential=SecretStr("jak_not-a-key"),
+                ),
+            ):
+                with pytest.raises(AgentAuthenticationFailedError):
+                    await remote.authorize_execution(
+                        identity=claimed,
+                        api=APIReference(vendor="nowhere.example", name="none", version="1"),
+                        operation_id=None,
+                        method="GET",
+                        path="/x",
+                        instance="/x",
+                    )
 
         # The policy process never builds the backend that opens credential material.
         with pytest.raises(RuntimeError, match="start_encryption"):
@@ -102,3 +125,38 @@ async def test_the_policy_surface_never_runs_beside_another(
     ctx = build_context(config, ["policy", "admin"])
     with pytest.raises(RuntimeError, match="sole surface"):
         build_app(ctx, ["policy", "admin"])
+
+
+async def test_a_broker_using_the_policy_service_holds_no_token_validators_of_its_own(
+    integration_config: AppConfig,
+) -> None:
+    """In remote mode the broker's validator asks the service, caches its answers,
+    and neither the validators nor the actor-status reader of the in-process broker exist."""
+    pem = (
+        ec.generate_private_key(ec.SECP256R1())
+        .public_key()
+        .public_bytes(Encoding.PEM, PublicFormat.SubjectPublicKeyInfo)
+        .decode()
+    )
+    config = integration_config.model_copy(
+        update={
+            "apps": ["broker"],
+            "policy": PolicyConfig(
+                mode="remote",
+                url="http://policy.invalid:8080",
+                internal_token=SecretStr(_TOKEN),
+                decision_verification=[DecisionVerificationKeyConfig(kid="k1", spki_pem=pem)],
+            ),
+        }
+    )
+    ctx = build_context(config, ["broker"])
+    app = FastAPI()
+    install_broker_auth(app, ctx)
+
+    validator = app.state.broker_token_validator
+    assert isinstance(validator, CachedTokenValidator)
+    assert isinstance(validator.resolver, RemotePdp)
+    invalidator = app.state.broker_cache_invalidator
+    assert invalidator.api_key is None
+    assert invalidator.actor_status is None
+    assert invalidator.opaque is validator

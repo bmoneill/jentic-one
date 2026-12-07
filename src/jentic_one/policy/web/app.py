@@ -14,7 +14,11 @@ from __future__ import annotations
 from fastapi import APIRouter, FastAPI
 
 from jentic_one.broker.core.delivery_decision import configured_decision_signer
-from jentic_one.broker.core.setup import BrokerCacheInvalidator, build_policy_components
+from jentic_one.broker.core.setup import (
+    BrokerCacheInvalidator,
+    build_policy_components,
+    build_token_validation,
+)
 from jentic_one.broker.web.errors import install_broker_error_handlers
 from jentic_one.policy.web.routers import decisions
 from jentic_one.shared.context import Context
@@ -44,11 +48,15 @@ def create_app(ctx: Context, container: AppContainer | None = None) -> FastAPI:
     # configured key; the broker's verifier pins the public half.
     components = build_policy_components(ctx, configured_decision_signer(ctx.config.policy))
     app.state.policy_pdp = components.pdp
+    # The service authenticates agents itself: the broker sends bearers, not
+    # identities, so it needs no token tables.
+    tokens = build_token_validation(ctx)
+    app.state.policy_token_validator = tokens.validator
     app.state.policy_internal_token = ctx.config.policy.internal_token
     invalidator = BrokerCacheInvalidator(
-        opaque=None,
-        api_key=None,
-        actor_status=None,
+        opaque=tokens.opaque,
+        api_key=tokens.api_key,
+        actor_status=tokens.actor_status,
         rule_evaluator=components.rule_evaluator,
         credential_deriver=components.caching_deriver,
     )

@@ -231,6 +231,17 @@ class DeliveryDecisionRejectedError(BrokerError):
     default_type = "delivery_decision_rejected"
 
 
+class AgentAuthenticationFailedError(BrokerError):
+    """The policy decision point could not authenticate the agent's token (401).
+
+    The broker already accepted the bearer, but the PDP authenticates it
+    itself and found it revoked, expired or unknown (it changed in between).
+    Nothing was decided and nothing was sent.
+    """
+
+    default_type = "unauthorized"
+
+
 class PolicyUnavailableError(BrokerError):
     """The policy decision point could not be reached or gave no usable answer (503).
 

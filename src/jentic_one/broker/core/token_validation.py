@@ -126,6 +126,12 @@ class CachedTokenValidator:
         self._cache.clear()
 
 
+class TokenValidator(Protocol):
+    """Turns a presented bearer into an identity, or raises ``TokenValidationError``."""
+
+    async def validate(self, token: str) -> Identity: ...
+
+
 class ActorStatusProtocol(Protocol):
     """Answers whether an actor may currently act (``ActorStatusResolver`` satisfies it)."""
 
