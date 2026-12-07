@@ -14,6 +14,7 @@ from fastapi import FastAPI, Response
 from starlette.requests import Request
 
 import jentic_one.shared.http.injection as injection_mod
+from jentic_one.broker.core.delivery_decision import in_process_decision_keys
 from jentic_one.broker.core.headers import JenticHeader
 from jentic_one.broker.core.idempotency import fingerprint
 from jentic_one.broker.core.proxy_headers import passthrough_response_header_items
@@ -22,6 +23,7 @@ from jentic_one.broker.services.credentials.resolver import ResolvedCredential
 from jentic_one.broker.services.idempotency import IdempotencyState, SharedStateIdempotencyStore
 from jentic_one.broker.services.policy import holds as holds_mod
 from jentic_one.broker.services.policy.authorization import ExecutionAuthorization
+from jentic_one.broker.services.policy.pdp import InProcessPdp
 from jentic_one.broker.web.routers import execute as execute_mod
 from jentic_one.broker.web.routers.execute import _assemble_response, _handle_hold
 from jentic_one.shared.auth.identity import Identity
@@ -571,6 +573,7 @@ async def test_broker_held_response_omits_upstream_status_marker(
         _ctx_req(),
         ctx,  # type: ignore[arg-type]
         identity,
+        InProcessPdp(ctx, in_process_decision_keys()[0]),  # type: ignore[arg-type]
         authorization,  # type: ignore[arg-type]
     )
 

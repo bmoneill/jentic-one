@@ -9,7 +9,10 @@ Three requests, all JSON over the service's internal API:
 * **execution** (``/internal/v1/decisions/execution``): authorize one call —
   derive the caller's bindings, select a credential, apply the rules;
 * **delivery** (``/internal/v1/decisions/delivery``): sign the decision that
-  releases one selected credential for one call.
+  releases one selected credential for one call;
+* **hold** (``/internal/v1/decisions/hold``): file a call that needs a human.
+  The request's contents never travel: the broker sends the payload it sealed
+  with its own key (opaque to the service) and a fingerprint of the request.
 
 A *decision outcome* — an approval, a hold, a denial — is always an HTTP 200
 whose body says which. Any other status means the service failed to decide,
@@ -28,6 +31,7 @@ from __future__ import annotations
 
 import inspect
 from collections.abc import Collection, Mapping
+from datetime import datetime
 from typing import Any, Literal
 
 from pydantic import BaseModel
@@ -35,9 +39,10 @@ from pydantic import BaseModel
 from jentic_one.broker.core import errors as broker_errors
 from jentic_one.broker.core.delivery_decision import RequestDigest
 from jentic_one.broker.core.directives import AgentDirective
-from jentic_one.broker.core.errors import BrokerError
+from jentic_one.broker.core.errors import BrokerError, CredentialBindingExpiredError
 from jentic_one.broker.services.policy.authorization import ExecutionAuthorization
 from jentic_one.broker.services.policy.handle import CredentialHandle
+from jentic_one.broker.services.policy.holds import FiledHold, HoldFiling
 from jentic_one.broker.services.policy.pdp import (
     DeliveryDecision,
     DeliveryRequest,
@@ -46,10 +51,12 @@ from jentic_one.broker.services.policy.pdp import (
 from jentic_one.shared.auth.identity import Identity
 from jentic_one.shared.broker.execution import ErrorOrigin
 from jentic_one.shared.broker.protocols import RuleVerdict
+from jentic_one.shared.jobs.hold import HoldOutcome
 from jentic_one.shared.schemas import APIReference
 
 EXECUTION_PATH = "/internal/v1/decisions/execution"
 DELIVERY_PATH = "/internal/v1/decisions/delivery"
+HOLD_PATH = "/internal/v1/decisions/hold"
 IDENTITY_PATH = "/internal/v1/identity"
 
 #: Instance attributes that carry state beyond the base error's constructor
@@ -328,4 +335,124 @@ class DeliveryOutcome(BaseModel):
     outcome: Literal["decision", "renewal_hold", "denied"]
     decision: WireDecision | None = None
     renewal_hold: WireRenewalHold | None = None
+    error: WireError | None = None
+
+
+class HoldRequestBody(BaseModel):
+    """A :class:`HoldFiling` on the wire; ``deadline_s`` is the caller's remaining budget.
+
+    ``agent_credential`` is as on :class:`ExecutionRequest`: the service
+    authenticates it itself and files the hold for *that* agent.
+    """
+
+    identity: Identity
+    agent_credential: str | None = None
+    credential_id: str
+    matched_rule_id: str | None = None
+    api_vendor: str
+    api_name: str
+    api_version: str
+    operation_id: str | None = None
+    method: str
+    path: str
+    fingerprint: str
+    trace_id: str | None = None
+    execution_id: str
+    payload: dict[str, Any]
+    instance: str
+    ended: WireError | None = None
+    review_base: str = ""
+    deadline_s: float | None = None
+
+    @classmethod
+    def of(
+        cls, filing: HoldFiling, *, deadline_s: float | None, agent_credential: str | None
+    ) -> HoldRequestBody:
+        return cls(
+            identity=filing.identity,
+            agent_credential=agent_credential,
+            credential_id=filing.credential_id,
+            matched_rule_id=filing.matched_rule_id,
+            api_vendor=filing.api_vendor,
+            api_name=filing.api_name,
+            api_version=filing.api_version,
+            operation_id=filing.operation_id,
+            method=filing.method,
+            path=filing.path,
+            fingerprint=filing.fingerprint,
+            trace_id=filing.trace_id,
+            execution_id=filing.execution_id,
+            payload=filing.payload,
+            instance=filing.instance,
+            ended=None if filing.ended is None else WireError.of(filing.ended),
+            review_base=filing.review_base,
+            deadline_s=deadline_s,
+        )
+
+    def to_filing(self) -> HoldFiling:
+        ended: CredentialBindingExpiredError | None = None
+        if self.ended is not None:
+            error = self.ended.to_error()
+            if not isinstance(error, CredentialBindingExpiredError):
+                raise ValueError("a hold's ended binding is not a binding-expired error")
+            ended = error
+        return HoldFiling(
+            identity=self.identity,
+            credential_id=self.credential_id,
+            matched_rule_id=self.matched_rule_id,
+            api_vendor=self.api_vendor,
+            api_name=self.api_name,
+            api_version=self.api_version,
+            operation_id=self.operation_id,
+            method=self.method,
+            path=self.path,
+            fingerprint=self.fingerprint,
+            trace_id=self.trace_id,
+            execution_id=self.execution_id,
+            payload=self.payload,
+            instance=self.instance,
+            ended=ended,
+            review_base=self.review_base,
+        )
+
+
+class WireHold(BaseModel):
+    job_id: str
+    approval_id: str
+    expires_at: datetime
+    execution_id: str | None = None
+    joined: bool
+    explained: bool = False
+    review_url: str
+
+    @classmethod
+    def of(cls, filed: FiledHold) -> WireHold:
+        hold = filed.hold
+        return cls(
+            job_id=hold.job_id,
+            approval_id=hold.approval_id,
+            expires_at=hold.expires_at,
+            execution_id=hold.execution_id,
+            joined=hold.joined,
+            explained=hold.explained,
+            review_url=filed.review_url,
+        )
+
+    def to_filed(self) -> FiledHold:
+        return FiledHold(
+            hold=HoldOutcome(
+                job_id=self.job_id,
+                approval_id=self.approval_id,
+                expires_at=self.expires_at,
+                execution_id=self.execution_id,
+                joined=self.joined,
+                explained=self.explained,
+            ),
+            review_url=self.review_url,
+        )
+
+
+class HoldOutcomeBody(BaseModel):
+    outcome: Literal["filed", "denied"]
+    hold: WireHold | None = None
     error: WireError | None = None

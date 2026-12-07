@@ -127,7 +127,7 @@ from jentic_one.broker.services.idempotency import (
 )
 from jentic_one.broker.services.policy.authorization import ExecutionAuthorization
 from jentic_one.broker.services.policy.handle import CredentialHandle
-from jentic_one.broker.services.policy.holds import HoldRequest, file_held_call, renewal_is_holdable
+from jentic_one.broker.services.policy.holds import HoldRequest, renewal_is_holdable
 from jentic_one.broker.services.policy.pdp import PolicyDecisionPoint
 from jentic_one.broker.web.deps import (
     HttpRunnerDep,
@@ -188,7 +188,6 @@ from jentic_one.shared.jobs.hold import (
     HELD_AGENT_DIRECTIVE,
     HELD_EXPLAINED_AGENT_DIRECTIVE,
     INBOUND_COOKIE_PAYLOAD_KEY,
-    review_page_path,
 )
 from jentic_one.shared.jobs.protocols import InjectedAuth
 from jentic_one.shared.metrics import get_meter
@@ -810,6 +809,7 @@ async def _handle_within_deadline(
                 ctx_req,
                 ctx,
                 identity,
+                pdp,
                 credential_id=exc.ended_credential_id or "",
                 allowed_credential_ids=[exc.ended_credential_id or ""],
                 matched_rule_id=None,
@@ -840,6 +840,7 @@ async def _handle_within_deadline(
                 ctx_req,
                 ctx,
                 identity,
+                pdp,
                 authorization,
                 cookie_scope=initial_cookie_scope,
             )
@@ -974,6 +975,7 @@ async def _handle_within_deadline(
             ctx_req,
             ctx,
             identity,
+            pdp,
             credential_id=exc.ended_credential_id or "",
             allowed_credential_ids=[exc.ended_credential_id or ""],
             matched_rule_id=None,
@@ -1491,26 +1493,12 @@ def _cookie_encryption_access_denied(
     )
 
 
-def _review_url(ctx: Context, request: Request, approval_id: str) -> str:
-    """Absolute URL of the approval's review page in the web UI.
-
-    The UI is served under ``/app`` beside the admin API, so the admin API's
-    public origin (``broker.jobs_api_base_url``) wins, then this deployment's
-    ``server.public_base_url``, then the request's own origin (combined
-    deployment). The URL carries no credential: the reviewer signs in.
-    """
-    path = review_page_path(approval_id)
-    base = ctx.config.broker.jobs_api_base_url or ctx.config.server.public_base_url
-    if base:
-        return f"{base.rstrip('/')}{path}"
-    return build_link(request, path)
-
-
 async def _handle_hold(
     request: Request,
     ctx_req: ExecuteRequestContext,
     ctx: Context,
     identity: Identity,
+    pdp: PolicyDecisionPoint,
     authorization: ExecutionAuthorization,
     *,
     cookie_scope: str | None = None,
@@ -1521,6 +1509,7 @@ async def _handle_hold(
         ctx_req,
         ctx,
         identity,
+        pdp,
         credential_id=authorization.selected_credential.credential_id,
         allowed_credential_ids=authorization.allowed_credential_ids,
         matched_rule_id=authorization.matched_rule_id,
@@ -1533,6 +1522,7 @@ async def _hold_call(
     ctx_req: ExecuteRequestContext,
     ctx: Context,
     identity: Identity,
+    pdp: PolicyDecisionPoint,
     *,
     credential_id: str,
     allowed_credential_ids: list[str],
@@ -1601,8 +1591,7 @@ async def _hold_call(
     ensure_not_expired()
 
     with stage(ServerTimingStage.PERSIST):
-        hold, review_url = await file_held_call(
-            ctx,
+        filed = await pdp.file_hold(
             HoldRequest(
                 identity=identity,
                 credential_id=credential_id,
@@ -1621,9 +1610,9 @@ async def _hold_call(
                 payload=payload,
                 instance=request.url.path,
                 ended=ended,
-            ),
-            review_url=lambda approval_id: _review_url(ctx, request, approval_id),
+            ).filing(review_base=build_link(request, "/"))
         )
+    hold, review_url = filed.hold, filed.review_url
     base = ctx.config.broker.jobs_api_base_url or ""
     held = f"{base}/executions/holds/{hold.approval_id}"
     resp_body = HeldExecutionAcceptedResponse(

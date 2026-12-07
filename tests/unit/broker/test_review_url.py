@@ -13,15 +13,21 @@ from typing import Any
 import yaml
 from starlette.requests import Request
 
-from jentic_one.broker.web.routers.execute import _review_url
+from jentic_one.broker.services.policy.holds import review_link
 from jentic_one.shared.config import load_config
 from jentic_one.shared.context import Context
+from jentic_one.shared.web.links import build_link
 
 
 def _ctx(tmp_path: Path, base: dict[str, Any], **sections: dict[str, Any]) -> Context:
     path = tmp_path / "cfg.yaml"
     path.write_text(yaml.dump({**base, **sections}))
     return Context(load_config(path))
+
+
+def _review_url(ctx: Context, request: Request, approval_id: str) -> str:
+    """What the policy side builds, given the origin the broker was reached on."""
+    return review_link(ctx, approval_id, fallback_base=build_link(request, "/"))
 
 
 def _broker_request() -> Request:

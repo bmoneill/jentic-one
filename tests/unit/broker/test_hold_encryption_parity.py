@@ -76,6 +76,13 @@ def _request() -> Request:
     )
 
 
+class _NoPdp:
+    """Nothing may be asked of the PDP: the broker refuses before any filing."""
+
+    async def file_hold(self, *_args: object, **_kwargs: object) -> None:
+        raise AssertionError("a call that cannot be held must not reach the PDP")
+
+
 async def test_the_broker_refuses_to_hold_without_a_keyset(
     tmp_path: Path, sample_config_dict: dict[str, Any]
 ) -> None:
@@ -97,7 +104,14 @@ async def test_the_broker_refuses_to_hold_without_a_keyset(
     )
 
     with pytest.raises(ApprovalHoldUnavailableError) as exc:
-        await _handle_hold(_request(), ctx_req, ctx, agent, authorization)
+        await _handle_hold(
+            _request(),
+            ctx_req,
+            ctx,
+            agent,
+            _NoPdp(),  # type: ignore[arg-type]
+            authorization,
+        )
     assert status_for_broker_error(exc.value) == 503
     assert exc.value.type == "approval_hold_unavailable"
 

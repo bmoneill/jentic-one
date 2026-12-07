@@ -25,11 +25,13 @@ from jentic_one.admin.core.schema.users import User
 from jentic_one.admin.repos.agent_repo import AgentRepository
 from jentic_one.admin.repos.held_execution_repo import HeldExecutionRepository
 from jentic_one.admin.repos.user_repo import UserRepository
+from jentic_one.broker.core.delivery_decision import in_process_decision_keys
 from jentic_one.broker.core.errors import ApprovalPendingLimitError, BrokerError
 from jentic_one.broker.core.problem import broker_error_problem, status_for_broker_error
 from jentic_one.broker.core.schemas import ExecuteRequestContext
 from jentic_one.broker.services.credentials.resolver import ResolvedCredential
 from jentic_one.broker.services.policy.authorization import ExecutionAuthorization
+from jentic_one.broker.services.policy.pdp import InProcessPdp
 from jentic_one.broker.web.routers import execute as execute_router
 from jentic_one.broker.web.routers.execute import _handle_hold
 from jentic_one.shared.auth.identity import Identity
@@ -73,6 +75,10 @@ async def clean(integration_context: Context) -> AsyncGenerator[None, None]:
     await _truncate()
     yield
     await _truncate()
+
+
+def _pdp(ctx: Context) -> InProcessPdp:
+    return InProcessPdp(ctx, in_process_decision_keys()[0])
 
 
 def _request(body: bytes) -> Request:
@@ -134,7 +140,9 @@ def _authorization() -> ExecutionAuthorization:
 async def _hold(
     ctx: Context, body: bytes = _BODY, query: str = "", agent: Identity = _AGENT
 ) -> dict[str, Any]:
-    response = await _handle_hold(_request(body), _ctx_req(query), ctx, agent, _authorization())
+    response = await _handle_hold(
+        _request(body), _ctx_req(query), ctx, agent, _pdp(ctx), _authorization()
+    )
     assert response.status_code == 202
     assert response.headers["Preference-Applied"] == "respond-async"
     return dict(json.loads(bytes(response.body)))
@@ -481,7 +489,12 @@ async def test_a_slow_outer_payload_write_files_no_hold(
 
     with bind_request_deadline(0.01), pytest.raises(EncryptionDeadlineError):
         await _handle_hold(
-            _request(_BODY), _ctx_req(), integration_context, _AGENT, _authorization()
+            _request(_BODY),
+            _ctx_req(),
+            integration_context,
+            _AGENT,
+            _pdp(integration_context),
+            _authorization(),
         )
 
     async with integration_context.admin_db.session() as session:
@@ -525,7 +538,7 @@ async def test_route_reports_a_slow_backend_as_encryption_unavailable(
 
     async def handle(request: Request, _method: str, ctx: Context, *_a: Any) -> Any:
         monkeypatch.setattr(ctx, "_encryption", slow)
-        return await _handle_hold(request, _ctx_req(), ctx, _AGENT, _authorization())
+        return await _handle_hold(request, _ctx_req(), ctx, _AGENT, _pdp(ctx), _authorization())
 
     err = await _route(integration_context, handle, monkeypatch, deadline_s=0.02)
     problem = broker_error_problem(err)

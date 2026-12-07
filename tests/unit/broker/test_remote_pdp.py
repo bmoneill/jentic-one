@@ -10,6 +10,7 @@ from __future__ import annotations
 
 from collections.abc import AsyncIterator, Mapping
 from contextlib import asynccontextmanager
+from datetime import UTC, datetime
 from typing import Any
 
 import httpx
@@ -29,18 +30,20 @@ from jentic_one.broker.core.directives import AgentDirective
 from jentic_one.broker.core.errors import (
     ActionDeniedError,
     AgentAuthenticationFailedError,
+    ApprovalPendingLimitError,
     CredentialBindingExpiredError,
     CredentialNotProvisionedError,
     PolicyUnavailableError,
 )
 from jentic_one.broker.services.policy.authorization import ExecutionAuthorization
 from jentic_one.broker.services.policy.handle import CredentialHandle
+from jentic_one.broker.services.policy.holds import FiledHold, HoldFiling, HoldRequest
 from jentic_one.broker.services.policy.pdp import (
     DeliveryDecision,
     DeliveryRequest,
     RenewalHold,
 )
-from jentic_one.broker.services.policy.wire import WireError
+from jentic_one.broker.services.policy.wire import HoldRequestBody, WireError
 from jentic_one.broker.web.errors import install_broker_error_handlers
 from jentic_one.policy.web.routers import decisions
 from jentic_one.shared.auth.errors import TokenValidationError
@@ -48,6 +51,7 @@ from jentic_one.shared.auth.identity import Identity
 from jentic_one.shared.broker.protocols import RuleVerdict
 from jentic_one.shared.config import PolicyConfig
 from jentic_one.shared.deadline import bind_request_deadline, remaining_budget
+from jentic_one.shared.jobs.hold import HoldOutcome
 from jentic_one.shared.models import ActorType
 from jentic_one.shared.models.credentials import CredentialType, StoredCredentialType
 from jentic_one.shared.schemas import APIReference
@@ -92,6 +96,7 @@ class _ScriptedPdp:
             allowed_credential_ids=["cred_remote"], selected_credential=_HANDLE
         )
         self.delivery: DeliveryDecision | RenewalHold | Exception | None = None
+        self.hold: FiledHold | Exception | None = None
         self.asked: list[Any] = []
         self.budgets: list[float | None] = []
 
@@ -101,6 +106,14 @@ class _ScriptedPdp:
         if isinstance(self.execution, Exception):
             raise self.execution
         return self.execution
+
+    async def file_hold(self, filing: HoldFiling) -> FiledHold:
+        self.asked.append(filing)
+        self.budgets.append(remaining_budget())
+        if isinstance(self.hold, Exception):
+            raise self.hold
+        assert self.hold is not None
+        return self.hold
 
     async def authorize_delivery(self, request: DeliveryRequest) -> DeliveryDecision | RenewalHold:
         self.asked.append(request)
@@ -130,12 +143,15 @@ class _ScriptedPdp:
         )
 
 
-def _policy_app(pdp: _ScriptedPdp, *, token: str | None = _TOKEN) -> FastAPI:
+def _policy_app(
+    pdp: _ScriptedPdp, *, token: str | None = _TOKEN, max_body: int = 1024 * 1024
+) -> FastAPI:
     app = FastAPI()
     app.include_router(decisions.router)
     install_broker_error_handlers(app)
     app.state.policy_pdp = pdp
     app.state.policy_token_validator = _ScriptedValidator()
+    app.state.policy_max_body_bytes = max_body
     app.state.policy_internal_token = None if token is None else SecretStr(token)
     return app
 
@@ -147,9 +163,10 @@ async def _remote(
     broker_token: str = _TOKEN,
     transport: httpx.AsyncBaseTransport | None = None,
     timeout_s: float = 2.0,
+    max_body: int = 1024 * 1024,
 ) -> AsyncIterator[RemotePdp]:
     client = httpx.AsyncClient(
-        transport=transport or httpx.ASGITransport(app=_policy_app(pdp)),
+        transport=transport or httpx.ASGITransport(app=_policy_app(pdp, max_body=max_body)),
         base_url="http://policy",
         headers={"Authorization": f"Bearer {broker_token}"},
     )
@@ -508,3 +525,140 @@ async def test_the_service_authenticates_a_bearer_and_keeps_it_on_the_identity(
     # It never leaves the process in a serialized identity.
     assert _BEARER not in identity.model_dump_json()
     assert _BEARER not in repr(identity)
+
+
+_BODY = b'{"card": "4242-marker-body"}'
+_COOKIE = "session=marker-cookie"
+_SEALED = {"enc": "sealed-by-the-broker"}
+
+
+def _hold_request(**overrides: Any) -> HoldRequest:
+    fields: dict[str, Any] = {
+        "identity": _PRESENTED,
+        "credential_id": "cred_remote",
+        "matched_rule_id": "rule_1",
+        "api_vendor": "api.example.com",
+        "api_name": "payments",
+        "api_version": "1",
+        "operation_id": "op_charge",
+        "method": "POST",
+        "upstream_url": "https://api.example.com/v1/charges?card=marker-query",
+        "body": _BODY,
+        "headers": {"x-marker": "marker-header", "content-type": "application/json"},
+        "cookie": _COOKIE,
+        "trace_id": "a" * 32,
+        "execution_id": "exec_1",
+        "payload": _SEALED,
+        "instance": "/api.example.com/v1/charges",
+    }
+    fields.update(overrides)
+    return HoldRequest(**fields)
+
+
+def _filed(**overrides: Any) -> FiledHold:
+    fields: dict[str, Any] = {
+        "job_id": "job_1",
+        "approval_id": "held_1",
+        "expires_at": datetime(2030, 1, 1, tzinfo=UTC),
+        "execution_id": "exec_1",
+        "joined": False,
+    }
+    fields.update(overrides)
+    return FiledHold(
+        hold=HoldOutcome(**fields), review_url="https://jentic.example/app/agents/approvals/held_1"
+    )
+
+
+def test_a_hold_request_tells_the_service_nothing_of_the_requests_contents() -> None:
+    filing = _hold_request().filing(review_base="http://broker/")
+    sent = HoldRequestBody.of(filing, deadline_s=1.0, agent_credential=_BEARER).model_dump_json()
+
+    for contents in ("4242-marker-body", "marker-header", "marker-cookie", "marker-query"):
+        assert contents not in sent
+    assert filing.path == "/v1/charges"
+    assert filing.payload == _SEALED
+    # What it does carry decides whether an identical call already has a hold.
+    changed = _hold_request(body=b'{"card": "other"}').filing(review_base="http://broker/")
+    assert changed.fingerprint != filing.fingerprint
+    assert _hold_request().filing(review_base="http://elsewhere/").fingerprint == filing.fingerprint
+
+
+@pytest.mark.parametrize("joined", [False, True])
+async def test_a_filed_hold_crosses_the_wire_whole(
+    keys: tuple[DecisionSigner, DecisionVerifier], joined: bool
+) -> None:
+    pdp = _ScriptedPdp(keys[0])
+    pdp.hold = _filed(joined=joined, explained=joined)
+    async with _remote(pdp) as remote:
+        got = await remote.file_hold(_hold_request().filing(review_base="http://broker/"))
+
+    assert got == pdp.hold
+    [asked] = pdp.asked
+    assert asked.identity.sub == _AGENT.sub
+    assert asked.payload == _SEALED
+    assert asked.review_base == "http://broker/"
+    assert asked.ended is None
+
+
+async def test_a_pending_cap_denial_arrives_as_the_error_the_service_raised(
+    keys: tuple[DecisionSigner, DecisionVerifier],
+) -> None:
+    pdp = _ScriptedPdp(keys[0])
+    pdp.hold = ApprovalPendingLimitError(
+        "Agent 'agnt_remote' already has 3 executions pending approval (limit 3)",
+        type="approval_pending_limit_reached",
+        extra={"pending": 3, "limit": 3},
+        instance="/api.example.com/v1/charges",
+    )
+    async with _remote(pdp) as remote:
+        with pytest.raises(ApprovalPendingLimitError) as raised:
+            await remote.file_hold(_hold_request().filing(review_base=""))
+
+    assert raised.value.type == "approval_pending_limit_reached"
+    assert raised.value.extra == {"pending": 3, "limit": 3}
+
+
+async def test_a_renewal_hold_keeps_the_ended_binding_it_answers() -> None:
+    ended = CredentialBindingExpiredError(
+        "The credential binding for this API has expired: its uses have run out",
+        extra={"expired_reason": "uses"},
+    )
+    ended.ended_credential_id = "cred_remote"
+    ended.holds_for_renewal = True
+    pdp = _ScriptedPdp(in_process_decision_keys()[0])
+    pdp.hold = _filed()
+    async with _remote(pdp) as remote:
+        await remote.file_hold(_hold_request(ended=ended).filing(review_base=""))
+
+    [asked] = pdp.asked
+    assert isinstance(asked.ended, CredentialBindingExpiredError)
+    assert asked.ended.ended_credential_id == "cred_remote"
+    assert asked.ended.extra == {"expired_reason": "uses"}
+
+
+async def test_a_hold_is_filed_for_the_agent_the_service_authenticates() -> None:
+    pdp = _ScriptedPdp(in_process_decision_keys()[0])
+    pdp.hold = _filed()
+    forged = _PRESENTED.model_copy(update={"sub": "agnt_forged"})
+    revoked = _AGENT.model_copy(update={"presented_credential": SecretStr("revoked-bearer")})
+    async with _remote(pdp) as remote:
+        await remote.file_hold(_hold_request(identity=forged).filing(review_base=""))
+        for identity in (_AGENT, revoked):
+            with pytest.raises(AgentAuthenticationFailedError):
+                await remote.file_hold(_hold_request(identity=identity).filing(review_base=""))
+
+    assert [asked.identity.sub for asked in pdp.asked] == [_AGENT.sub]
+
+
+async def test_a_request_over_the_size_cap_is_refused_before_it_is_read() -> None:
+    pdp = _ScriptedPdp(in_process_decision_keys()[0])
+    pdp.hold = _filed()
+    huge = {"enc": "x" * 4096}
+    async with _remote(pdp, max_body=2048) as remote:
+        with pytest.raises(PolicyUnavailableError) as raised:
+            await remote.file_hold(_hold_request(payload=huge).filing(review_base=""))
+        # A request within the cap is unaffected.
+        await remote.file_hold(_hold_request().filing(review_base=""))
+
+    assert raised.value.extra == {"reason": "status_413"}
+    assert len(pdp.asked) == 1

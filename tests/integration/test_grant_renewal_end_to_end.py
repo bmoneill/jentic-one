@@ -43,12 +43,14 @@ from jentic_one.admin.services.held_execution_service import HeldExecutionServic
 from jentic_one.admin.services.schemas.held_executions import DecideInput
 from jentic_one.admin.web.app import create_app
 from jentic_one.auth.services.grant_renewer import AgentGrantRenewer
+from jentic_one.broker.core.delivery_decision import in_process_decision_keys
 from jentic_one.broker.core.errors import CredentialBindingExpiredError
 from jentic_one.broker.core.schemas import ExecuteRequestContext
 from jentic_one.broker.repos import CredentialBindingResolver
 from jentic_one.broker.services.policy.authorization import derive_credential_bindings
 from jentic_one.broker.services.policy.binding_use import BindingUseSpender
 from jentic_one.broker.services.policy.holds import renewal_is_holdable
+from jentic_one.broker.services.policy.pdp import InProcessPdp
 from jentic_one.broker.web.routers.execute import _hold_call
 from jentic_one.control.core.schema.credentials import Credential
 from jentic_one.shared.auth.expiry import as_utc
@@ -242,6 +244,7 @@ async def _call(
         ctx_req,
         ctx,
         agent,
+        InProcessPdp(ctx, in_process_decision_keys()[0]),
         credential_id=credential_id,
         allowed_credential_ids=[credential_id],
         matched_rule_id=None,
@@ -697,6 +700,7 @@ async def test_a_renewal_hold_is_for_the_account_the_call_named(
         ctx_req,
         ctx,
         parties.agent,
+        InProcessPdp(ctx, in_process_decision_keys()[0]),
         credential_id=by_id.ended_credential_id or "",
         allowed_credential_ids=[by_id.ended_credential_id or ""],
         matched_rule_id=None,
@@ -867,6 +871,7 @@ async def _ask(ctx: Context, agent: Identity, *, body: bytes = b"{}") -> dict[st
         ctx_req,
         ctx,
         agent,
+        InProcessPdp(ctx, in_process_decision_keys()[0]),
         credential_id=_CREDENTIAL,
         allowed_credential_ids=[_CREDENTIAL],
         matched_rule_id=None,

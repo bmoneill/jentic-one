@@ -36,9 +36,11 @@ from jentic_one.admin.core.schema.jobs import Job
 from jentic_one.admin.core.schema.users import User
 from jentic_one.admin.repos import AgentRepository, UserRepository
 from jentic_one.admin.web.app import create_app
+from jentic_one.broker.core.delivery_decision import in_process_decision_keys
 from jentic_one.broker.core.schemas import ExecuteRequestContext
 from jentic_one.broker.services.credentials.resolver import ResolvedCredential
 from jentic_one.broker.services.policy.authorization import ExecutionAuthorization
+from jentic_one.broker.services.policy.pdp import InProcessPdp
 from jentic_one.broker.web.routers.execute import _handle_hold
 from jentic_one.mcp.tools import CallEnv, dispatch_mcp_tool_call
 from jentic_one.shared.auth.identity import Identity
@@ -183,7 +185,14 @@ async def _broker_holds(ctx: Context, agent: Identity) -> dict[str, Any]:
         verdict=RuleVerdict.REQUIRE_APPROVAL,
         matched_rule_id="apr_e2e",
     )
-    response = await _handle_hold(_request(), ctx_req, ctx, agent, authorization)
+    response = await _handle_hold(
+        _request(),
+        ctx_req,
+        ctx,
+        agent,
+        InProcessPdp(ctx, in_process_decision_keys()[0]),
+        authorization,
+    )
     assert response.status_code == 202
     return dict(json.loads(bytes(response.body)))
 

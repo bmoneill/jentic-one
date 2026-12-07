@@ -571,8 +571,14 @@ async def file_hold(
     ttl_seconds: int,
     max_pending: int,
     kind: HeldExecutionKind = HeldExecutionKind.EXECUTION,
+    fingerprint: str | None = None,
 ) -> HoldOutcome:
     """File (or join) a hold inside the caller's admin-DB transaction.
+
+    ``fingerprint`` is the request's :func:`compute_execution_fingerprint`
+    when the caller already has it. Filing then never sees the request's body,
+    headers or cookie (the broker computes the fingerprint where it holds
+    them); without it, it is computed here from those arguments.
 
     Order: the fingerprint join first — an identical pending request returns
     its existing job, so a retry of a call that is already held joins it even
@@ -589,17 +595,18 @@ async def file_hold(
     whose renewal a reviewer denied (and nobody renewed since) raises
     :class:`RenewalDeniedError`: neither files a second hold.
     """
-    fingerprint = compute_execution_fingerprint(
-        agent_id=agent_id,
-        credential_id=credential_id,
-        method=method,
-        path=path,
-        query=query,
-        upstream_url=upstream_url,
-        body=body,
-        headers=headers,
-        cookie=cookie,
-    )
+    if fingerprint is None:
+        fingerprint = compute_execution_fingerprint(
+            agent_id=agent_id,
+            credential_id=credential_id,
+            method=method,
+            path=path,
+            query=query,
+            upstream_url=upstream_url,
+            body=body,
+            headers=headers,
+            cookie=cookie,
+        )
     if kind == HeldExecutionKind.GRANT_RENEWAL:
         # A renewal is a different hold from an Ask hold on the same request: it
         # must not join one (the agent would get the renewal directive with no

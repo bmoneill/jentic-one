@@ -42,6 +42,7 @@ from jentic_one.broker.services.credentials.orchestrator import CredentialServic
 from jentic_one.broker.services.policy.pdp import PolicyDecisionPoint
 from jentic_one.broker.web.errors import install_broker_error_handlers
 from jentic_one.broker.web.routers.execute import _handle
+from jentic_one.policy.web.app import max_decision_body_bytes
 from jentic_one.policy.web.routers import decisions
 from jentic_one.shared.auth.api_key_resolver import AGENT_API_KEY_PREFIX
 from jentic_one.shared.context import Context
@@ -78,10 +79,12 @@ class _PolicyLink(httpx.AsyncBaseTransport):
     def __init__(self, inner: httpx.AsyncBaseTransport) -> None:
         self._inner = inner
         self.paths: list[str] = []
+        self.bodies: list[bytes] = []
         self.cut = False
 
     async def handle_async_request(self, request: httpx.Request) -> httpx.Response:
         self.paths.append(request.url.path)
+        self.bodies.append(request.content)
         if self.cut:
             raise httpx.ConnectError("policy service is down")
         return await self._inner.handle_async_request(request)
@@ -168,6 +171,7 @@ async def _broker(
         install_broker_error_handlers(policy_app)
         policy_app.state.policy_pdp = components.pdp
         policy_app.state.policy_token_validator = tokens.validator
+        policy_app.state.policy_max_body_bytes = max_decision_body_bytes(ctx)
         policy_app.state.policy_internal_token = SecretStr(_TOKEN)
         link = _PolicyLink(httpx.ASGITransport(app=policy_app, raise_app_exceptions=False))
         policy_client = httpx.AsyncClient(
@@ -190,6 +194,7 @@ async def _broker(
         assert authenticated is not None
         identity = authenticated
         link.paths.clear()
+        link.bodies.clear()
 
     app = FastAPI()
     install_broker_error_handlers(app)
@@ -357,3 +362,104 @@ async def test_the_service_answers_for_the_agent_whose_key_it_was_given(
             ).all()
     assert [row[0] for row in issued] == [_AGENT_ID]
     assert digest  # the key's lineage hash is what the decision's ``ath`` binds
+
+
+_REQUIRE_APPROVAL = [
+    {
+        "effect": "require-approval",
+        "methods": ["GET"],
+        "path": "/repos/{owner}/{repo}/contents/{path}",
+        "match_mode": "prefix",
+    }
+]
+_SECRET_HEADER = "marker-header-value-7f3a"  # pragma: allowlist secret
+_SECRET_COOKIE = "marker-cookie-value-9c1d"  # pragma: allowlist secret
+
+
+async def _clear_holds(ctx: Context) -> None:
+    async with ctx.admin_db.session() as session:
+        for table in ("held_executions", "jobs"):
+            await session.execute(text(f"DELETE FROM {table}"))
+        await session.execute(text("DELETE FROM events WHERE type LIKE 'execution.%'"))
+        await session.commit()
+
+
+async def test_a_call_needing_approval_is_held_the_same_way_in_both_modes(
+    seeded_env: dict[str, Any],  # noqa: F811
+    mode: str,
+) -> None:
+    """The hold is filed by the PDP: the same 202, the same approval row and event,
+    and the same review link, whether it is filed in-process or by the service. In
+    remote mode the request's headers and cookie never leave the broker."""
+    ctx: Context = seeded_env["ctx"]
+    await _clear_holds(ctx)
+    try:
+        async with _broker(ctx, mode) as broker:
+            await _set_rules(ctx, broker.components.rule_evaluator, _REQUIRE_APPROVAL)
+
+            response = await broker.client.get(
+                _PATH, headers={"x-marker": _SECRET_HEADER, "cookie": f"s={_SECRET_COOKIE}"}
+            )
+
+        assert response.status_code == 202, response.text
+        held = response.json()
+        approval_id = held["held_execution_id"]
+        assert held["review_url"] == f"http://broker/app/agents/approvals/{approval_id}"
+        assert broker.upstream == []
+
+        async with ctx.admin_db.session() as session:
+            rows = (
+                await session.execute(
+                    text(
+                        "SELECT id, agent_id, kind, state, request_fingerprint FROM held_executions"
+                    )
+                )
+            ).all()
+            events = (
+                await session.execute(
+                    text(
+                        "SELECT data->>'review_url', actor_id FROM events "
+                        "WHERE type = 'execution.approval_requested'"
+                    )
+                )
+            ).all()
+        assert [(r[0], r[1], r[2], r[3]) for r in rows] == [
+            (approval_id, _AGENT_ID, "execution", "pending")
+        ]
+        assert events == [(held["review_url"], _AGENT_ID)]
+
+        if mode == "remote":
+            assert broker.link is not None
+            assert broker.link.paths == [
+                "/internal/v1/decisions/execution",
+                "/internal/v1/decisions/hold",
+            ]
+            sent = b"".join(broker.link.bodies)
+            assert _SECRET_HEADER.encode() not in sent
+            assert _SECRET_COOKIE.encode() not in sent
+            fingerprint = rows[0][4].encode()
+            assert fingerprint in broker.link.bodies[1]
+    finally:
+        await _clear_holds(ctx)
+
+
+async def test_an_identical_call_joins_the_hold_the_service_already_filed(
+    seeded_env: dict[str, Any],  # noqa: F811
+    mode: str,
+) -> None:
+    ctx: Context = seeded_env["ctx"]
+    await _clear_holds(ctx)
+    try:
+        async with _broker(ctx, mode) as broker:
+            await _set_rules(ctx, broker.components.rule_evaluator, _REQUIRE_APPROVAL)
+            first = await broker.client.get(_PATH, headers={"x-marker": _SECRET_HEADER})
+            again = await broker.client.get(_PATH, headers={"x-marker": _SECRET_HEADER})
+            other = await broker.client.get(_PATH, headers={"x-marker": "something-else"})
+
+        ids = [r.json()["held_execution_id"] for r in (first, again, other)]
+        assert ids[0] == ids[1] != ids[2]
+        async with ctx.admin_db.session() as session:
+            count = (await session.execute(text("SELECT count(*) FROM held_executions"))).scalar()
+        assert count == 2
+    finally:
+        await _clear_holds(ctx)

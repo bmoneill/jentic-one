@@ -34,6 +34,18 @@ def _routers() -> list[tuple[APIRouter, str, list[str]]]:
     ]
 
 
+def max_decision_body_bytes(ctx: Context) -> int:
+    """The largest body a decision request may carry.
+
+    A hold's sealed payload holds the request the agent sent, encoded and
+    encrypted: well under three times the broker's largest request cap, with
+    room for headers and the rest of the envelope.
+    """
+    upstream = ctx.config.broker.resilience.upstream
+    largest = max([upstream.max_request_bytes, *upstream.max_request_bytes_by_type.values()])
+    return largest * 3 + 256 * 1024
+
+
 def create_app(ctx: Context, container: AppContainer | None = None) -> FastAPI:
     """Create the policy FastAPI application for standalone deployment."""
     app = create_surface_app(
@@ -53,6 +65,7 @@ def create_app(ctx: Context, container: AppContainer | None = None) -> FastAPI:
     tokens = build_token_validation(ctx)
     app.state.policy_token_validator = tokens.validator
     app.state.policy_internal_token = ctx.config.policy.internal_token
+    app.state.policy_max_body_bytes = max_decision_body_bytes(ctx)
     invalidator = BrokerCacheInvalidator(
         opaque=tokens.opaque,
         api_key=tokens.api_key,

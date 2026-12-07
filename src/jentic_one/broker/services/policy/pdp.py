@@ -30,6 +30,7 @@ from jentic_one.broker.services.policy.authorization import (
     authorize_execution,
 )
 from jentic_one.broker.services.policy.binding_use import BindingUseSpender, uses_exhausted_denial
+from jentic_one.broker.services.policy.holds import FiledHold, HoldFiling, file_held_call
 from jentic_one.shared.auth.identity import Identity
 from jentic_one.shared.broker.protocols import (
     AgentRuleEvaluatorProtocol,
@@ -160,6 +161,16 @@ class PolicyDecisionPoint(DeliveryAuthorizer, Protocol):
         """
         ...
 
+    async def file_hold(self, filing: HoldFiling) -> FiledHold:
+        """File (or join) a hold for a call that needs a human, and say where to review it.
+
+        Writes the held job, its approval and ``execution.approval_requested``
+        in one transaction. The sealed payload is stored, never read. Raises the
+        broker's denials: the agent's pending cap, or (for a renewal) the one
+        already waiting or already refused.
+        """
+        ...
+
 
 class InProcessPdp:
     """The PDP running inside the broker process: today's policy code, behind the seam.
@@ -238,6 +249,9 @@ class InProcessPdp:
             operation_path=operation_path,
             spec_operation_id=spec_operation_id,
         )
+
+    async def file_hold(self, filing: HoldFiling) -> FiledHold:
+        return await file_held_call(self._ctx, filing)
 
     async def authorize_delivery(self, request: DeliveryRequest) -> DeliveryDecision | RenewalHold:
         allowed = request.allowed_credential_ids

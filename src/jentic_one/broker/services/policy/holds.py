@@ -10,8 +10,9 @@ never reads a request it cannot decrypt, and never touches credential material.
 
 from __future__ import annotations
 
-from collections.abc import Callable, Mapping
+from collections.abc import Mapping
 from dataclasses import dataclass
+from functools import partial
 from typing import Any
 from urllib.parse import urlparse
 
@@ -35,7 +36,9 @@ from jentic_one.shared.jobs.hold import (
     PendingApprovalLimitError,
     RenewalDeniedError,
     RenewalPendingError,
+    compute_execution_fingerprint,
     file_hold,
+    review_page_path,
 )
 from jentic_one.shared.jobs.hold import agent_name as held_agent_name
 from jentic_one.shared.models.actors import ActorType
@@ -64,11 +67,12 @@ def renewal_is_holdable(
 
 @dataclass(frozen=True, slots=True)
 class HoldRequest:
-    """A call to hold, as the broker hands it to the policy side.
+    """A call to hold, as the broker (the PEP) holds it: with the request in the clear.
 
-    ``payload`` is the broker's sealed copy of the request (opaque here).
-    ``ended`` is the 403 for a binding whose policy has ended: the hold is then
-    a ``grant_renewal`` its reviewer can answer by re-granting the binding.
+    ``payload`` is the broker's sealed copy of the request (opaque to the
+    policy side). ``ended`` is the 403 for a binding whose policy has ended:
+    the hold is then a ``grant_renewal`` its reviewer can answer by
+    re-granting the binding. :meth:`filing` is what the policy side is told.
     """
 
     identity: Identity
@@ -89,6 +93,92 @@ class HoldRequest:
     instance: str
     ended: CredentialBindingExpiredError | None = None
 
+    def filing(self, *, review_base: str) -> HoldFiling:
+        """What the policy side needs to file this hold, and no more.
+
+        The request's body, headers, cookie and query stay with the broker; a
+        fingerprint of them, which only decides whether an identical request
+        already has a hold, goes instead of them. ``review_base`` is the
+        origin the broker was reached on, for review links when the
+        deployment configures none.
+        """
+        parsed = urlparse(self.upstream_url)
+        return HoldFiling(
+            identity=self.identity,
+            credential_id=self.credential_id,
+            matched_rule_id=self.matched_rule_id,
+            api_vendor=self.api_vendor,
+            api_name=self.api_name,
+            api_version=self.api_version,
+            operation_id=self.operation_id,
+            method=self.method,
+            path=parsed.path,
+            fingerprint=compute_execution_fingerprint(
+                agent_id=self.identity.sub,
+                credential_id=self.credential_id,
+                method=self.method,
+                path=parsed.path,
+                query=parsed.query,
+                upstream_url=self.upstream_url,
+                body=self.body,
+                headers=self.headers,
+                cookie=self.cookie,
+            ),
+            trace_id=self.trace_id,
+            execution_id=self.execution_id,
+            payload=self.payload,
+            instance=self.instance,
+            ended=self.ended,
+            review_base=review_base,
+        )
+
+
+@dataclass(frozen=True, slots=True)
+class HoldFiling:
+    """What the policy decision point is asked to file: a held call, without its contents.
+
+    The sealed ``payload`` is opaque to the policy side, which stores it and
+    never reads it; ``fingerprint`` stands for the request's contents.
+    """
+
+    identity: Identity
+    credential_id: str
+    matched_rule_id: str | None
+    api_vendor: str
+    api_name: str
+    api_version: str
+    operation_id: str | None
+    method: str
+    path: str
+    fingerprint: str
+    trace_id: str | None
+    execution_id: str
+    payload: dict[str, Any]
+    instance: str
+    ended: CredentialBindingExpiredError | None = None
+    review_base: str = ""
+
+
+@dataclass(frozen=True, slots=True)
+class FiledHold:
+    """The hold the policy side filed (or joined), and where its reviewer goes."""
+
+    hold: HoldOutcome
+    review_url: str
+
+
+def review_link(ctx: Context, approval_id: str, *, fallback_base: str) -> str:
+    """Absolute URL of the approval's review page in the web UI.
+
+    The UI is served under ``/app`` beside the admin API, so the admin API's
+    public origin (``broker.jobs_api_base_url``) wins, then this deployment's
+    ``server.public_base_url``, then ``fallback_base``, the origin the request
+    reached the broker on (a combined deployment). The URL carries no
+    credential: the reviewer signs in.
+    """
+    base = ctx.config.broker.jobs_api_base_url or ctx.config.server.public_base_url
+    return f"{(base or fallback_base).rstrip('/')}{review_page_path(approval_id)}"
+
 
 def renewal_refusal(
     exc: CredentialBindingExpiredError, *, detail: str, extra: dict[str, object]
@@ -105,9 +195,7 @@ def renewal_refusal(
     return refusal
 
 
-async def file_held_call(
-    ctx: Context, hold: HoldRequest, *, review_url: Callable[[str], str]
-) -> tuple[HoldOutcome, str]:
+async def file_held_call(ctx: Context, hold: HoldFiling) -> FiledHold:
     """File (or join) a hold; returns it and its review URL.
 
     Filing, the approval row and ``execution.approval_requested`` share one
@@ -120,14 +208,14 @@ async def file_held_call(
     A ``grant_renewal`` hold never counts against the pending cap. When the
     binding already has a pending renewal, or a reviewer denied one and nobody
     has renewed it since, the 403 is raised instead, saying which (with the
-    pending review's link). ``review_url`` builds the link for an approval id.
+    pending review's link).
     """
     identity = hold.identity
     ended = hold.ended
     kind = HeldExecutionKind.GRANT_RENEWAL if ended is not None else HeldExecutionKind.EXECUTION
     cfg = ctx.config.held_executions
-    parsed_url = urlparse(hold.upstream_url)
-    path = parsed_url.path
+    path = hold.path
+    review_url = partial(review_link, ctx, fallback_base=hold.review_base)
     async with ctx.admin_db.transaction() as session:
         try:
             filed = await file_hold(
@@ -142,11 +230,8 @@ async def file_held_call(
                 operation_id=hold.operation_id,
                 method=hold.method,
                 path=path,
-                query=parsed_url.query,
-                upstream_url=hold.upstream_url,
-                body=hold.body,
-                headers=hold.headers,
-                cookie=hold.cookie,
+                fingerprint=hold.fingerprint,
+                body=None,
                 trace_id=valid_trace_id_or_none(hold.trace_id),
                 execution_id=hold.execution_id,
                 payload=hold.payload,
@@ -235,4 +320,4 @@ async def file_held_call(
         method=hold.method,
         kind=kind.value,
     )
-    return filed, link
+    return FiledHold(hold=filed, review_url=link)

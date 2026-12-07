@@ -232,11 +232,17 @@ identity *it* derived rather than one the broker names. A token revoked after
 the broker accepted it is refused by the service. The broker needs no token
 tables for this.
 
-Limits of this release: the broker still files held calls and re-checks queued
-work against the databases a decision uses, and a queued call's identity is
-rebuilt by the broker's worker, so a compromised broker is not yet cut off from
-the policy data. Per-surface database roles, moving held and queued calls into
-the service, mutual TLS and split key custody follow.
+Calls that need a human's approval are filed by the service too. The broker
+seals the request with its own key and sends the service only that sealed copy
+and a fingerprint of the request (used to tell whether an identical call is
+already waiting); the request's body, headers and cookie never reach the
+service, which stores the sealed copy without reading it.
+
+Limits of this release: the broker still re-checks queued work against the
+databases a decision uses, and a queued call's identity is rebuilt by the
+broker's worker, so a compromised broker is not yet cut off from the policy
+data. Per-surface database roles, moving queued calls into the service, mutual
+TLS and split key custody follow.
 
 ### Feeding the encryption key with `material_file` — two worked patterns
 

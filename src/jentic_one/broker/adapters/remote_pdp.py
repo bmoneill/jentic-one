@@ -20,15 +20,19 @@ from pydantic import BaseModel, SecretStr, ValidationError
 
 from jentic_one.broker.core.errors import PolicyUnavailableError
 from jentic_one.broker.services.policy.authorization import ExecutionAuthorization
+from jentic_one.broker.services.policy.holds import FiledHold, HoldFiling
 from jentic_one.broker.services.policy.pdp import DeliveryDecision, DeliveryRequest, RenewalHold
 from jentic_one.broker.services.policy.wire import (
     DELIVERY_PATH,
     EXECUTION_PATH,
+    HOLD_PATH,
     IDENTITY_PATH,
     DeliveryOutcome,
     DeliveryRequestBody,
     ExecutionOutcome,
     ExecutionRequest,
+    HoldOutcomeBody,
+    HoldRequestBody,
     IdentityOutcome,
     IdentityRequest,
     WireError,
@@ -163,6 +167,18 @@ class RemotePdp:
         if outcome.outcome == "decision" and outcome.decision is not None:
             return outcome.decision.to_decision()
         raise _unavailable("malformed_outcome")
+
+    async def file_hold(self, filing: HoldFiling) -> FiledHold:
+        budget = remaining_budget()
+        body = HoldRequestBody.of(
+            filing, deadline_s=budget, agent_credential=_presented(filing.identity)
+        )
+        outcome = await self._post(HOLD_PATH, body, HoldOutcomeBody, budget)
+        if outcome.outcome == "denied":
+            raise self._denial(outcome.error)
+        if outcome.hold is None:
+            raise _unavailable("malformed_outcome")
+        return outcome.hold.to_filed()
 
     def _denial(self, error: WireError | None) -> Exception:
         if error is None:

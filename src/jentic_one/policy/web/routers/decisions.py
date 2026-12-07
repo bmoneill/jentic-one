@@ -12,22 +12,30 @@ from dataclasses import replace
 
 from fastapi import APIRouter, Depends, Request
 
-from jentic_one.broker.core.errors import AgentAuthenticationFailedError, BrokerError
+from jentic_one.broker.core.errors import (
+    AgentAuthenticationFailedError,
+    BrokerError,
+    PayloadTooLargeError,
+)
 from jentic_one.broker.core.token_validation import TokenValidator
 from jentic_one.broker.services.policy.pdp import PolicyDecisionPoint, RenewalHold
 from jentic_one.broker.services.policy.wire import (
     DELIVERY_PATH,
     EXECUTION_PATH,
+    HOLD_PATH,
     IDENTITY_PATH,
     DeliveryOutcome,
     DeliveryRequestBody,
     ExecutionOutcome,
     ExecutionRequest,
+    HoldOutcomeBody,
+    HoldRequestBody,
     IdentityOutcome,
     IdentityRequest,
     WireDecision,
     WireError,
     WireExecutionAuthorization,
+    WireHold,
     WireRenewalHold,
 )
 from jentic_one.policy.web.auth import require_internal_token
@@ -35,7 +43,31 @@ from jentic_one.shared.auth.errors import TokenValidationError
 from jentic_one.shared.auth.identity import Identity
 from jentic_one.shared.deadline import bind_request_deadline
 
-router = APIRouter(dependencies=[Depends(require_internal_token)])
+
+async def limit_body(request: Request) -> None:
+    """Refuse a request larger than the service's cap, before reading any of it.
+
+    The largest legitimate body is a hold's sealed payload, which the broker
+    sizes from its own request caps (``policy_max_body_bytes``). A client that
+    does not say how long its body is is refused too: nothing here streams.
+    """
+    cap: int = request.app.state.policy_max_body_bytes
+    length = request.headers.get("content-length")
+    if length is None or not length.isdigit():
+        raise PayloadTooLargeError(
+            "A request body of known length is required",
+            type="length_required",
+            instance=request.url.path,
+        )
+    if int(length) > cap:
+        raise PayloadTooLargeError(
+            f"Request body exceeds the {cap}-byte cap",
+            type="payload_too_large",
+            instance=request.url.path,
+        )
+
+
+router = APIRouter(dependencies=[Depends(require_internal_token), Depends(limit_body)])
 
 
 def _pdp(request: Request) -> PolicyDecisionPoint:
@@ -141,3 +173,20 @@ async def decide_delivery(body: DeliveryRequestBody, request: Request) -> Delive
     if isinstance(outcome, RenewalHold):
         return DeliveryOutcome(outcome="renewal_hold", renewal_hold=WireRenewalHold.of(outcome))
     return DeliveryOutcome(outcome="decision", decision=WireDecision.of(outcome))
+
+
+@router.post(
+    HOLD_PATH,
+    operation_id="policyFileHold",
+    include_in_schema=False,
+)
+async def file_hold(body: HoldRequestBody, request: Request) -> HoldOutcomeBody:
+    """File (or join) a hold for a call that needs a human; the payload is stored unread."""
+    with bind_request_deadline(body.deadline_s or 0):
+        try:
+            filing = body.to_filing()
+            identity = await _authenticated(request, body.identity, body.agent_credential)
+            filed = await _pdp(request).file_hold(replace(filing, identity=identity))
+        except BrokerError as exc:
+            return HoldOutcomeBody(outcome="denied", error=WireError.of(exc))
+    return HoldOutcomeBody(outcome="filed", hold=WireHold.of(filed))
