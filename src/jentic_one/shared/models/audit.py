@@ -30,6 +30,11 @@ class AuditAction(StrEnum):
     DEPRECATE = "deprecate"
     REGISTER = "register"
     CLAIM = "claim"
+    # Read audits, written at most once per agent per hour (see
+    # ``control/services/credentials/list_audit.py``): a row means "listed (or
+    # was refused) at least once in the hour from ``occurred_at``".
+    LIST_CREDENTIALS = "list_credentials"
+    LIST_CREDENTIALS_DENIED = "list_credentials_denied"
 
 
 class AuditReason(StrEnum):

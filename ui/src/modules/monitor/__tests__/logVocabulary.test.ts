@@ -24,6 +24,12 @@ describe('audit sentences', () => {
 		expect(auditSentence({ action: 'user.login_failed', target_type: 'session' })).toBe(
 			'Failed to sign in',
 		);
+		expect(auditSentence({ action: 'list_credentials', target_type: 'agent' })).toBe(
+			'Listed credentials',
+		);
+		expect(auditSentence({ action: 'list_credentials_denied', target_type: 'agent' })).toBe(
+			'Was refused a credential list',
+		);
 	});
 
 	it('degrades unknown actions to readable words', () => {
@@ -35,6 +41,7 @@ describe('audit sentences', () => {
 	it('flags destructive and failed actions', () => {
 		expect(auditTone({ action: 'credential.delete' })).toBe('warn');
 		expect(auditTone({ action: 'user.login_failed' })).toBe('fail');
+		expect(auditTone({ action: 'list_credentials_denied' })).toBe('fail');
 		expect(auditTone({ action: 'agent.approve' })).toBe('neutral');
 	});
 

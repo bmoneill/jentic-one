@@ -44,6 +44,8 @@ const WHOLE: Record<string, string> = {
 	api_key_rotated: 'Rotated an API key',
 	api_key_revoked: 'Revoked an API key',
 	client_secret_rotated: 'Rotated a client secret',
+	list_credentials: 'Listed credentials',
+	list_credentials_denied: 'Was refused a credential list',
 };
 
 /** The backend's audit target types, with their article. */
@@ -75,7 +77,7 @@ const NOUN: Record<string, string> = {
 
 /** Actions worth a second look — shown with a warning glyph. */
 const WARN_VERBS = new Set(['delete', 'revoke', 'disable', 'deny', 'cancel', 'api_key_revoked']);
-const FAIL_VERBS = new Set(['login_failed']);
+const FAIL_VERBS = new Set(['login_failed', 'list_credentials_denied']);
 
 export type AuditTone = 'fail' | 'warn' | 'neutral';
 

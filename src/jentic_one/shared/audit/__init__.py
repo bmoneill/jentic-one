@@ -99,12 +99,14 @@ async def record_audit_best_effort(
     ip_address: str | None = None,
     user_agent: str | None = None,
     origin: str | None = None,
-) -> None:
+) -> bool:
     """Record an audit entry in a *separate* admin-database transaction.
 
     For services whose primary mutation runs against a non-admin database
     (control, registry). The audit write is best-effort: a failure is logged
     and swallowed so it never rolls back the already-committed mutation.
+
+    Returns whether the entry was written.
     """
     try:
         async with ctx.admin_db.transaction() as session:
@@ -135,6 +137,8 @@ async def record_audit_best_effort(
             target_id=target_id,
             exc_info=True,
         )
+        return False
+    return True
 
 
 __all__ = [

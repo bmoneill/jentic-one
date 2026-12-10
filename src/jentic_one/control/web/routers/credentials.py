@@ -2,11 +2,13 @@
 
 from __future__ import annotations
 
+from collections.abc import AsyncIterator
 from typing import Annotated
 
 import structlog
 from fastapi import APIRouter, Depends, Path, Query, Request, Response
 from fastapi.responses import JSONResponse, RedirectResponse
+from jentic.problem_details import Forbidden
 from pydantic import Field
 
 from jentic_one.control.core.schema.agent_permission_rules import AgentPermissionRule
@@ -19,6 +21,7 @@ from jentic_one.control.services.credentials.connect_service import (
     ConnectService,
 )
 from jentic_one.control.services.credentials.errors import CredentialNotFoundError
+from jentic_one.control.services.credentials.list_audit import record_agent_credential_list
 from jentic_one.control.services.credentials.providers.base import (
     NotConnectableError,
     ProviderError,
@@ -96,6 +99,7 @@ from jentic_one.shared.context import Context
 from jentic_one.shared.models.credentials import CredentialType
 from jentic_one.shared.web import get_ctx, get_current_identity
 from jentic_one.shared.web import openapi_examples as ex
+from jentic_one.shared.web.deps import resolve_identity
 from jentic_one.shared.web.links import public_base_url
 from jentic_one.shared.web.openapi_responses import conflict, not_found, problem, with_responses
 from jentic_one.shared.web.static import SPA_MOUNT_PATH
@@ -231,7 +235,30 @@ async def create_credential(
     )
 
 
-@router.get("/credentials", summary="List credentials")
+async def _audit_agent_credential_list(
+    identity: Identity = Depends(resolve_identity),
+    ctx: Context = Depends(get_ctx),
+) -> AsyncIterator[None]:
+    """Audit an agent's credential list, allowed or refused (see ``list_audit``).
+
+    A route dependency, so it is entered before the permission check: a
+    ``403`` from that check passes through here as well as a successful list.
+    ``resolve_identity`` is cached per request, so the credential is verified
+    once.
+    """
+    try:
+        yield
+    except Forbidden:
+        await record_agent_credential_list(ctx, identity, allowed=False)
+        raise
+    await record_agent_credential_list(ctx, identity, allowed=True)
+
+
+@router.get(
+    "/credentials",
+    summary="List credentials",
+    dependencies=[Depends(_audit_agent_credential_list)],
+)
 async def list_credentials(
     identity: Identity = get_current_identity(
         required_permissions=["credentials:read", "owner:credentials:read"]
