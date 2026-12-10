@@ -60,7 +60,9 @@ async def _list(app: FastAPI, token: str, times: int = 1) -> list[httpx.Response
 async def _rows(ctx: Context, actor_id: str) -> list[AuditEntry]:
     async with ctx.admin_db.session() as session:
         result = await session.execute(
-            select(AuditEntry).where(AuditEntry.actor_id == actor_id).order_by(AuditEntry.id)
+            select(AuditEntry)
+            .where(AuditEntry.actor_id == actor_id)
+            .order_by(AuditEntry.occurred_at, AuditEntry.id)
         )
         return list(result.scalars())
 

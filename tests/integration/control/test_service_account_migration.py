@@ -177,14 +177,18 @@ async def _seed_sa(
             await session.execute(
                 text(
                     "INSERT INTO actor_scope_grants"
-                    " (id, actor_id, actor_type, scope, granted_by, created_by)"
-                    " VALUES (:id, :actor_id, 'service_account', :scope, :by, :by)"
+                    " (id, actor_id, actor_type, scope, granted_by, created_by, created_at)"
+                    " VALUES (:id, :actor_id, 'service_account', :scope, :by, :by, :created)"
                 ),
                 {
                     "id": f"asg_t8m_{suffix}_{scope[:8]}",
                     "actor_id": sa_id,
                     "scope": scope,
                     "by": _OWNER,
+                    # Explicit, not the DB clock: the migration stamps with the app's
+                    # clock, and Postgres' can run ahead of it (Docker VM drift), which
+                    # would make a seeded grant look like it post-dates the stamp.
+                    "created": now - dt.timedelta(hours=1),
                 },
             )
         for credential_id in credential_ids:
